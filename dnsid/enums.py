@@ -115,8 +115,7 @@ class RegistryRevocationReason(StrEnum):
 
     The registry publishes them as the protocol reasons cessationOfOperation,
     keyCompromise and policyViolation. POLICY_VIOLATION permanently blocks
-    re-registration of the domain and needs an org admin
-    (Identity-Digital/known-foundry#72).
+    re-registration of the domain and needs an org admin.
     """
 
     OWNER_REQUEST = "owner_request"
