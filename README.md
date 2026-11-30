@@ -1191,7 +1191,7 @@ mypy dnsid/
 
 **Official sources.** Source: `github.com/dnsid-ai/dnsid-py`. Package: `dnsid` on PyPI. Releases: GitHub Releases on
 this repository, each with a CycloneDX SBOM attached. Forks, mirrors, and similarly named packages
-are not maintained by us. Report vulnerabilities per [SECURITY.md](SECURITY.md); never in a public issue.
+are not maintained by us. Report vulnerabilities per [SECURITY.md](https://github.com/dnsid-ai/dnsid-py/security/policy); never in a public issue.
 
 **Software is not identity.** This SDK ships no private keys or credentials; it bundles
 public log trust roots used only when the managed-log factory is selected. A DNSid identity is proven

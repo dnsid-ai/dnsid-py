@@ -110,4 +110,4 @@ and
 
 ## Reporting security issues
 
-See [SECURITY.md](SECURITY.md) — do not file public issues for vulnerabilities.
+See [SECURITY.md](https://github.com/dnsid-ai/dnsid-py/security/policy) — do not file public issues for vulnerabilities.
