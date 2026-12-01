@@ -180,6 +180,27 @@ durable storage, owns publication and retries, and verifies public ACTIVE
 convergence before calling `complete_managed_issuance`. SDK tests do not establish
 deployment-owned persistence or recovery.
 
+### Registry API compatibility
+
+`RegistryClient(api="v1")` retains the product `/api/v1` contract and remains the
+default. `api="v2"` selects the open server `/v2` contract with an explicit base
+URL. It supports managed creation, detail/status and canonical record reads,
+issuance/rotation preparation, and exact-byte event submission. Product workflows
+and instance-unsafe destructive mutations fail locally with `UnsupportedRegistry`.
+
+Managed `v2` operations require an independently trusted C2SP confirmation reader
+before preparation or key generation. Persist the returned recovery state,
+including the management target and confirmation mode. Restore the same target,
+stream, and reader on resume. A validated journal acknowledgment is observed
+without reposting; historical inclusion still requires current publication and
+durable local activation before signing resumes.
+
+Injected workflow clients must expose their resolved `registry_config`; wrappers
+must preserve it. Older standalone issuance/rotation records without a saved
+management target cannot be resumed automatically. Bind them to their original
+URL/API only after checking deployment-owned recovery records; do not select a
+new target from the environment.
+
 ### Known Design Deviations
 
 `SDK_CONFORMANCE.known_deviations` records these remaining differences:

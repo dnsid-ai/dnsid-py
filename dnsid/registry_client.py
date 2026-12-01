@@ -34,6 +34,7 @@ from .models import (
     PublicationConfig,
     PublishedRecord,
     RegistryAgentStatus,
+    RegistryConfig,
     SubmissionResult,
     TransportConfig,
 )
@@ -75,7 +76,10 @@ def _buffer_response(response: httpx.Response, body: bytes) -> httpx.Response:
 class RegistryClient(AbstractRegistryClient):
     """Operator-side client for managing the local agent's own registration.
 
-    The primary contract is the DNSid registry API under ``/api/v1``:
+    Explicit ``api="v2"`` selects the open server under ``/v2`` without probing
+    or fallback. It supports managed creation, reads, and split-signed issuance
+    and rotation; product workflows and instance-unsafe mutations fail locally.
+    The default ``v1`` contract provides the product API under ``/api/v1``:
 
     * ``POST /api/v1/agent`` — register an agent
     * ``POST /api/v1/agent/{fqdn}/verify`` — request verification
@@ -116,7 +120,7 @@ class RegistryClient(AbstractRegistryClient):
     """
 
     def __init__(self, base_url: str | None = None, *, api_key: str | None = None,
-                 transport_config: TransportConfig | None = None) -> None:
+                 api: str = "", transport_config: TransportConfig | None = None) -> None:
         """Initialize the client with a registry base URL and optional credential.
 
         Args:
@@ -125,6 +129,9 @@ class RegistryClient(AbstractRegistryClient):
                 registry from ``dnsid local up``). Hosted use requires an explicit
                 URL; see :func:`dnsid.registry_client_from_environment`.
                 A trailing slash is stripped.
+            api: Explicit management contract, ``v1`` (default) or ``v2``.
+                Open-server ``v2`` requires an explicit base URL. This does not
+                select public URLs, log trust, record profiles, or an OIDC issuer.
             transport_config: Effective DNS/TLS settings for SDK-managed requests.
             api_key: Owner session or organization API-key credential sent as
                 an ``Authorization: Bearer`` header. Whitespace-only values are
@@ -137,8 +144,14 @@ class RegistryClient(AbstractRegistryClient):
                 or *api_key* contains control characters that could corrupt the
                 Authorization header.
         """
-        from .models import DEFAULT_REGISTRY_URL
+        from .exceptions import ArgumentError
+        from .models import DEFAULT_REGISTRY_URL, RegistryConfig
 
+        RegistryConfig(api=api)
+        self._api = api or "v1"
+        self._prefix = "/api/v1" if self._api == "v1" else "/v2"
+        if self._api == "v2" and not base_url:
+            raise ArgumentError("registry v2 requires an explicit base_url")
         resolved = base_url if base_url else DEFAULT_REGISTRY_URL
         try:
             parsed = urlsplit(resolved)
@@ -179,6 +192,20 @@ class RegistryClient(AbstractRegistryClient):
         self._http_client: httpx.Client | None = None
         self._async_http_client: httpx.AsyncClient | None = None
         self._async_loop: asyncio.AbstractEventLoop | None = None
+
+    @property
+    def registry_config(self) -> RegistryConfig:
+        """Return a snapshot of the resolved management target, never credentials."""
+        return RegistryConfig(registry_url=self._base_url, api=self._api)
+
+    def _require_supported(self, operation: str) -> None:
+        if self._api == "v2" and operation not in {
+            "register_agent", "get_registration", "get_status", "prepare_issuance",
+            "prepare_key_rotation", "submit_prepared_event", "canonical_record_content",
+        }:
+            from .exceptions import UnsupportedRegistry
+
+            raise UnsupportedRegistry(self._api, operation)
 
     def __repr__(self) -> str:
         """Return a repr that reports whether a credential is set, never its value."""
@@ -350,6 +377,7 @@ class RegistryClient(AbstractRegistryClient):
         return self._sanitize(str(exc))
 
     def _require_auth(self, operation: str) -> None:
+        self._require_supported(operation)
         # The local registry (``dnsid local up``) ignores Authorization, so a
         # loopback client needs no credential; the hosted registry does.
         if not self._api_key and not self._is_loopback:
@@ -398,6 +426,16 @@ class RegistryClient(AbstractRegistryClient):
 
         if input.environment and input.environment not in {"production", "sandbox"}:
             raise ArgumentError('environment must be "production" or "sandbox"')
+        if self._api == "v2":
+            from .exceptions import UnsupportedRegistry
+
+            if any((input.governance_domain, input.root_domain, input.zone_id,
+                    input.tier, input.environment, input.metadata)) or input.managed is False:
+                raise UnsupportedRegistry(self._api, "registration selectors or client publication")
+            if input.public_key_jwk is None:
+                raise ArgumentError("registry v2 requires public_key_jwk")
+            if idempotency_key or input.idempotency_key:
+                raise UnsupportedRegistry(self._api, "keyed creation")
         if input.domain and input.root_domain:
             raise ArgumentError("domain and root_domain cannot both be supplied")
         if input.zone_id and input.domain:
@@ -447,7 +485,7 @@ class RegistryClient(AbstractRegistryClient):
         try:
             data = yield _RegistryCall(
                 "_post",
-                "/api/v1/agent",
+                f"{self._prefix}/agent",
                 body,
                 extra_headers={"Idempotency-Key": key} if key else None,
                 expected_status=201,
@@ -486,6 +524,11 @@ class RegistryClient(AbstractRegistryClient):
                 raise ValidationError(
                     "registry detail names a different agent than the one created"
                 )
+            if self._api == "v2" and (
+                registration.publication_config is None
+                or registration.publication_config.log_ref != publication_config.log_ref
+            ):
+                raise ValidationError("registry detail names a different registration stream")
             if registration.publication_authority not in {"client", "registry"}:
                 raise ValidationError("registry registration has unknown publication authority")
             return replace(
@@ -493,8 +536,11 @@ class RegistryClient(AbstractRegistryClient):
                 id=created_id,
                 publication_config=publication_config,
                 oidc_issuer_url=issuer,
+                registry_api=self._api,
             )
         except DNSidError as exc:
+            exc.registration_registry_url = self._base_url
+            exc.registration_registry_api = self._api
             exc.registration_request = deepcopy(body)
             exc.registration_idempotency_key = key
             exc.registration_response = deepcopy(data or exc.registration_response)
@@ -546,7 +592,7 @@ class RegistryClient(AbstractRegistryClient):
         try:
             data = yield _RegistryCall(
                 "_post",
-                "/api/v1/agent",
+                f"{self._prefix}/agent",
                 body,
                 extra_headers={"Idempotency-Key": idempotency_key},
                 expected_status=202,
@@ -573,7 +619,9 @@ class RegistryClient(AbstractRegistryClient):
         self._require_auth("verify_agent")
         from urllib.parse import quote
 
-        data = (yield _RegistryCall("_post", f"/api/v1/agent/{quote(domain, safe='')}/verify"))
+        data = yield _RegistryCall(
+            "_post", f"{self._prefix}/agent/{quote(domain, safe='')}/verify",
+        )
         # fqdn is optional in the verify response; fall back to the requested
         # domain when the registry omits it.
         raw_fqdn = data.get("fqdn")
@@ -636,7 +684,7 @@ class RegistryClient(AbstractRegistryClient):
             raise ArgumentError("revocation reason must be a RegistryRevocationReason")
         data = yield _RegistryCall(
             "_post",
-            f"/api/v1/agent/{quote(domain, safe='')}/revoke",
+            f"{self._prefix}/agent/{quote(domain, safe='')}/revoke",
             {"agent_id": agent_id, "reason": reason.value},
         )
         return _lifecycle_result_from_response(data)
@@ -660,7 +708,7 @@ class RegistryClient(AbstractRegistryClient):
 
         data = yield _RegistryCall(
             "_post",
-            f"/api/v1/agent/{quote(domain, safe='')}/retire",
+            f"{self._prefix}/agent/{quote(domain, safe='')}/retire",
             {"agent_id": agent_id},
         )
         return _lifecycle_result_from_response(data)
@@ -683,7 +731,9 @@ class RegistryClient(AbstractRegistryClient):
         self._require_auth("cancel_agent")
         from urllib.parse import quote
 
-        data = (yield _RegistryCall("_post", f"/api/v1/agent/{quote(domain, safe='')}/cancel"))
+        data = yield _RegistryCall(
+            "_post", f"{self._prefix}/agent/{quote(domain, safe='')}/cancel",
+        )
         return _lifecycle_result_from_response(data)
 
     def submit_challenge_signature(
@@ -728,7 +778,7 @@ class RegistryClient(AbstractRegistryClient):
         from ._utils import b64url_encode
 
         sig_text = signature if isinstance(signature, str) else b64url_encode(signature)
-        url = f"{self._base_url}/api/v1/agent/{quote(domain, safe='')}/challenge"
+        url = f"{self._base_url}{self._prefix}/agent/{quote(domain, safe='')}/challenge"
         _transport_err: Exception | None = None
         try:
             resp = yield _RegistryCall(
@@ -804,7 +854,7 @@ class RegistryClient(AbstractRegistryClient):
 
         data = yield _RegistryCall(
             "_post",
-            f"/api/v1/agent/{quote(domain, safe='')}/proof",
+            f"{self._prefix}/agent/{quote(domain, safe='')}/proof",
             {
                 "request_id": request.request_id,
                 "challenge": request.challenge,
@@ -852,7 +902,7 @@ class RegistryClient(AbstractRegistryClient):
 
         data = yield _RegistryCall(
             "_post",
-            f"/api/v1/agent/{quote(domain, safe='')}/proof/reissue",
+            f"{self._prefix}/agent/{quote(domain, safe='')}/proof/reissue",
             {"request_id": request.request_id},
             extra_headers={"Idempotency-Key": request.request_id},
             expected_status=202,
@@ -877,11 +927,13 @@ class RegistryClient(AbstractRegistryClient):
     def _get_status_document_steps(
         self, domain: str,
     ) -> Generator[_RegistryCall, Any, dict[str, Any] | None]:
+        if self._api == "v2":
+            self._require_auth("get_status")
         from urllib.parse import quote
 
         import httpx
 
-        url = f"{self._base_url}/api/v1/agent/{quote(domain, safe='')}/status"
+        url = f"{self._base_url}{self._prefix}/agent/{quote(domain, safe='')}/status"
         _transport_err: Exception | None = None
         try:
             resp = (
@@ -903,6 +955,13 @@ class RegistryClient(AbstractRegistryClient):
         if resp.status_code == 404:
             return None
         if not resp.is_success:
+            if self._api == "v2":
+                from .exceptions import RegistryRequestError
+
+                raise RegistryRequestError(
+                    f"{self._prefix}/agent/{quote(domain, safe='')}/status",
+                    resp.status_code, _registry_error_code(resp),
+                )
             from .enums import VerificationCode
             from .exceptions import VerificationError
 
@@ -1065,7 +1124,7 @@ class RegistryClient(AbstractRegistryClient):
 
         import httpx
 
-        url = f"{self._base_url}/api/v1/agent/{quote(domain, safe='')}/status"
+        url = f"{self._base_url}{self._prefix}/agent/{quote(domain, safe='')}/status"
         try:
             resp = (
                 yield _RegistryCall(
@@ -1088,12 +1147,17 @@ class RegistryClient(AbstractRegistryClient):
             from .exceptions import RegistryRequestError
 
             raise RegistryRequestError(
-                f"/api/v1/agent/{quote(domain, safe='')}/status",
+                f"{self._prefix}/agent/{quote(domain, safe='')}/status",
                 resp.status_code,
                 _registry_error_code(resp),
             )
         data = _parse_json(resp, f"registry registration response for {domain!r}")
-        return _registration_from_response(domain, self._base_url, data)
+        registration = _registration_from_response(domain, self._base_url, data)
+        if self._api == "v2" and registration.publication_config is None:
+            from .exceptions import ValidationError
+
+            raise ValidationError("registry v2 detail is missing publication_config")
+        return replace(registration, registry_api=self._api)
 
     def get_agent_detail(self, domain: str) -> AgentRegistration | None:
         """Read authenticated management detail to obtain publication authority.
@@ -1227,7 +1291,7 @@ class RegistryClient(AbstractRegistryClient):
 
         import httpx
 
-        url = f"{self._base_url}/api/v1/agent/{quote(domain, safe='')}"
+        url = f"{self._base_url}{self._prefix}/agent/{quote(domain, safe='')}"
         _transport_err: Exception | None = None
         try:
             resp = (
@@ -1290,7 +1354,7 @@ class RegistryClient(AbstractRegistryClient):
         fqdn_enc = quote(domain, safe="")
         data = (
             yield _RegistryCall(
-                "_post", f"/api/v1/agent/{fqdn_enc}/record", {"signingKid": signing_kid},
+                "_post", f"{self._prefix}/agent/{fqdn_enc}/record", {"signingKid": signing_kid},
             )
         )
         canonical = _require_str(data, "canonicalContent", "registry record response")
@@ -1320,7 +1384,7 @@ class RegistryClient(AbstractRegistryClient):
         fqdn_enc = quote(domain, safe="")
         data = (
             yield _RegistryCall(
-                "_post", f"/api/v1/agent/{fqdn_enc}/signature", {"signature": sig},
+                "_post", f"{self._prefix}/agent/{fqdn_enc}/signature", {"signature": sig},
             )
         )
         return _published_record_from_response(domain, data)
@@ -1359,7 +1423,7 @@ class RegistryClient(AbstractRegistryClient):
         from .enums import VerificationCode
         from .exceptions import VerificationError
 
-        path = f"/api/v1/agent/{quote(domain, safe='')}/tlog/issuance/prepare"
+        path = f"{self._prefix}/agent/{quote(domain, safe='')}/tlog/issuance/prepare"
         try:
             response = yield _RegistryCall(
                 "_http_request",
@@ -1448,7 +1512,7 @@ class RegistryClient(AbstractRegistryClient):
         from .enums import VerificationCode
         from .exceptions import VerificationError
 
-        path = f"/api/v1/agent/{quote(domain, safe='')}/tlog/key-rotation/prepare"
+        path = f"{self._prefix}/agent/{quote(domain, safe='')}/tlog/key-rotation/prepare"
         try:
             response = yield _RegistryCall(
                 "_http_request",
@@ -1487,12 +1551,12 @@ class RegistryClient(AbstractRegistryClient):
 
         ``POST /api/v1/agent/{domain}/tlog/events``
 
-        The bytes are sent unchanged as the application/json request body;
-        a timeout or indeterminate result is retried with the same bytes and
-        the same idempotency key.  The registry's durable idempotency mapping
-        returns the original pending/accepted result for the same
-        (identity, key, byte-hash) triple and rejects key reuse with
-        different bytes.
+        Bytes are sent unchanged as application/json. For ``v1``, retry with
+        the same bytes and idempotency key. ``v2`` ignores the header; a validated
+        HTTP 202 ``submitting`` acknowledgment transfers append recovery to the
+        registry. Persist it and observe proof-backed inclusion without posting
+        again. Before acknowledgment, reconcile the original stream before any
+        exact-byte retry. No method retries a mutation automatically.
         """
         return self._run_registry(
             self._submit_prepared_event_steps(domain, entry_bytes, idempotency_key),
@@ -1530,7 +1594,7 @@ class RegistryClient(AbstractRegistryClient):
         from .exceptions import VerificationError
 
         fqdn_enc = quote(domain, safe="")
-        path = f"/api/v1/agent/{fqdn_enc}/tlog/events"
+        path = f"{self._prefix}/agent/{fqdn_enc}/tlog/events"
         try:
             response = yield _RegistryCall(
                 "_http_request",
@@ -1559,7 +1623,8 @@ class RegistryClient(AbstractRegistryClient):
         if not isinstance(data, dict):
             return SubmissionResult(
                 state=(
-                    "pending" if response.is_success or response.status_code >= 500 else "rejected"
+                    "pending" if self._api == "v2" or response.is_success
+                    or response.status_code >= 500 else "rejected"
                 ),
                 error_code=f"TLOG_SUBMISSION_HTTP_{response.status_code}",
                 status_code=response.status_code,
@@ -1575,7 +1640,7 @@ class RegistryClient(AbstractRegistryClient):
                     raw=data, status_code=response.status_code,
                 )
         else:
-            error_code = str(data.get("error") or "")
+            error_code = _registry_error_code(response)
             if error_code in {
                 "TLOG_SUBMISSION_BUSY",
                 "submission_busy",
@@ -1592,15 +1657,27 @@ class RegistryClient(AbstractRegistryClient):
                 )
 
         result.status_code = response.status_code
-        if result.accepted:
+        if self._api == "v2" and result.state == "rejected" and (
+            result.error_code not in {
+                "invalid_entry", "preparation_mismatch", "signature_invalid",
+                "TLOG_INVALID_ENTRY", "TLOG_PREPARATION_MISMATCH",
+            }
+        ):
+            result.state = "pending"
+        if result.accepted or (
+            self._api == "v2" and response.status_code == 202 and result.state == "submitting"
+        ):
             import hashlib
 
             expected_hash = hashlib.sha256(entry_bytes).hexdigest()
             if not result.entry_hash or result.entry_hash != expected_hash:
-                raise VerificationError(
+                error = VerificationError(
                     VerificationCode.RECORD_INVALID,
                     "registry accepted a different prepared-event byte sequence",
                 )
+                error.status_code = response.status_code
+                error.error_code = "TLOG_SUBMISSION_INVALID_RESPONSE"
+                raise error
         return result
 
     # ------------------------------------------------------------------
@@ -1672,7 +1749,7 @@ class RegistryClient(AbstractRegistryClient):
             from .exceptions import RegistryRequestError
 
             error = RegistryRequestError(path, resp.status_code, _registry_error_code(resp))
-            if path == "/api/v1/agent":
+            if path == f"{self._prefix}/agent":
                 error.registration_response = _creation_facts(resp)
             raise error
         if expected_status is not None and resp.status_code != expected_status:
@@ -1683,7 +1760,7 @@ class RegistryClient(AbstractRegistryClient):
             )
             status_error.status_code = resp.status_code
             status_error.error_code = _registry_error_code(resp)
-            if path == "/api/v1/agent":
+            if path == f"{self._prefix}/agent":
                 status_error.registration_response = _creation_facts(resp)
             raise status_error
         from .exceptions import DNSidError
@@ -1698,6 +1775,18 @@ class RegistryClient(AbstractRegistryClient):
 # ------------------------------------------------------------------
 # Module-level helpers
 # ------------------------------------------------------------------
+
+
+def _registry_target(client: object) -> RegistryConfig:
+    """Require the effective target through injected clients and wrappers."""
+    from .exceptions import ArgumentError
+
+    config = getattr(client, "registry_config", None)
+    if not isinstance(config, RegistryConfig) or not config.registry_url or (
+        config.api not in {"v1", "v2"}
+    ):
+        raise ArgumentError("registry workflows require an explicit resolved registry_config")
+    return RegistryClient(config.registry_url, api=config.api).registry_config
 
 
 def _creation_facts(resp: Any) -> dict[str, Any] | None:
@@ -1717,13 +1806,13 @@ def _creation_facts(resp: Any) -> dict[str, Any] | None:
     }
 
 
-_ERROR_CODE_RE = re.compile(r"^[A-Z0-9_]{1,64}$")
+_ERROR_CODE_RE = re.compile(r"^[A-Za-z0-9_]{1,64}$")
 
 
 def _registry_error_code(resp: Any) -> str:
     """Return the registry's ``error`` code from an error body, or ``""``.
 
-    Only a bare upper-case token is accepted, so free text can never leak
+    Only a bare identifier token is accepted, so free text can never leak
     through this path.
     """
     try:

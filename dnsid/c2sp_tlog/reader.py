@@ -29,6 +29,7 @@ from ..models import (
     LogRef,
     MigrationEvent,
     RevocationEvent,
+    SubmissionResult,
     VerifiedCutoffHistory,
 )
 from . import prepared as prepared_mod
@@ -437,6 +438,7 @@ class C2spTlogReader(LogReader):
         # Status-only cache refreshes retain the reader, so expired bundle or
         # non-revocation evidence is evicted before a later policy check.
         self._history_cache: dict[tuple[str, str], _VerifiedHistory] = {}
+        self._confirmation_history: dict[tuple[str, str], _VerifiedHistory] = {}
 
     # ------------------------------------------------------------------
     # LogReader interface
@@ -953,6 +955,69 @@ class C2spTlogReader(LogReader):
                 exc.category = C2spLifecycleErrorCategory.INVALID_EVIDENCE
             raise
 
+    @_verification_boundary
+    def confirm_submission(
+        self, domain: str, data: bytes, *, entity_key: JWK | None = None,
+        index: int | None = None,
+    ) -> SubmissionResult | None:
+        """Verify one exact saved entry in this stream under the existing trust policy.
+
+        Each call has the verification deadline and source byte/history limits.
+        Reuse verified history at unchanged checkpoints. No management request or
+        append is made; callers persist the result and schedule bounded retries.
+        Historical inclusion does not establish current publication readiness.
+        """
+        import hashlib
+
+        from .checkpoint import parse_checkpoint
+
+        event = parse_c2sp_event_entry(data, C2spEventContext(
+            scope=self.parsed.scope, log_origin=self.parsed.origin,
+            stream_id=self.parsed.stream_id, lr=self.parsed.lr,
+        ))
+        if event.domain != domain:
+            raise C2spTlogVerificationError("submission belongs to a different domain")
+        trusted = entity_key or self._options.entity_key or self._trusted_entity_key
+        if trusted is None:
+            raise C2spTlogVerificationError("confirmation requires a trusted entity key")
+        cache_key = (domain, trusted.thumbprint())
+        cached = self._confirmation_history.get(cache_key) or self._history_cache.get(cache_key)
+        if cached is not None and any(e.data == data for e in cached.current_stream_events):
+            history = cached
+        else:
+            checkpoint = parse_checkpoint(
+                self._source.fetch_checkpoint(self.parsed).decode("utf-8")
+            )
+            self._authenticate_checkpoint(checkpoint)
+            if checkpoint.tree_size == 0:
+                return None
+            if cached is not None:
+                previous = cached.checkpoint
+                if isinstance(previous, bytes):
+                    previous = parse_checkpoint(previous.decode("utf-8"))
+                if isinstance(previous, Checkpoint) and (
+                    checkpoint.tree_size == previous.tree_size
+                    and checkpoint.root_hash == previous.root_hash
+                ):
+                    return None
+            history = self._load_complete_history(
+                domain, trusted, cutoff_index=index, allow_empty=True,
+                confirmation_bytes=data,
+            )
+            self._confirmation_history[cache_key] = history
+        for occurrence in history.current_stream_events:
+            if occurrence.data == data:
+                key_id = occurrence.event.new_kid if isinstance(
+                    occurrence.event, KeyRotationEvent
+                ) else ""
+                return SubmissionResult(
+                    state="accepted", entry_hash=hashlib.sha256(data).hexdigest(),
+                    index=occurrence.index,
+                    log_ref=LogRef.parse(f"{self.parsed.lr}@{occurrence.index}"),
+                    key_id=key_id,
+                )
+        return None
+
     def _load_complete_history(
         self,
         domain: str,
@@ -961,12 +1026,14 @@ class C2spTlogReader(LogReader):
         require_fresh: bool = False,
         cutoff_index: int | None = None,
         migration_context: _MigrationContext | None = None,
+        allow_empty: bool = False,
+        confirmation_bytes: bytes | None = None,
     ) -> _VerifiedHistory:
         trusted = entity_key or self._options.entity_key or self._trusted_entity_key
         if trusted is None:
             raise _log_error("C2SP lifecycle verification requires a trusted entity key")
         cache_key = (domain, trusted.thumbprint())
-        use_cache = cutoff_index is None and migration_context is None
+        use_cache = cutoff_index is None and migration_context is None and not allow_empty
         cached = self._cached_history(cache_key, require_fresh) if use_cache else None
         if cached is not None:
             return cached
@@ -997,6 +1064,7 @@ class C2spTlogReader(LogReader):
         result = run_verification(
             self._scan_history_steps(
                 evidence, domain, trusted, context, cutoff_index, witness_time,
+                allow_empty=allow_empty, confirmation_bytes=confirmation_bytes,
             ),
             verify_migration,
         )
@@ -1143,18 +1211,24 @@ class C2spTlogReader(LogReader):
     def _scan_history_steps(
         self, evidence: StreamEvidence, domain: str, trusted: JWK,
         context: _MigrationContext, cutoff_index: int | None, witness_time: datetime.datetime,
+        *, allow_empty: bool = False, confirmation_bytes: bytes | None = None,
     ) -> Generator[MigrationEvent, MigrationVerificationResult, _VerifiedHistory]:
         verifier_options = self._verifier_options(
             self.parsed, trusted, witness_time
         )
         migration_results: dict[int, MigrationVerificationResult] = {}
         verifier_options.verify_migration = lambda event: migration_results[id(event)]
+        if confirmation_bytes is not None:
+            occurrence = next((e for e in evidence.entries if e.data == confirmation_bytes), None)
+            if occurrence is not None:
+                cutoff_index = occurrence.index
         verifier_options.cutoff_index = cutoff_index
         entries = evidence.entries
         if cutoff_index is not None:
             entries = [entry for entry in entries if entry.index <= cutoff_index]
         verified = yield from _verify_stream_lifecycle_steps(
             entries, domain, verifier_options, migration_results=migration_results,
+            allow_empty=allow_empty,
         )
         self._assert_cutoff(verified, cutoff_index)
         context.budget.add_events(len(verified))

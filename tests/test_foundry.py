@@ -22,6 +22,7 @@ from dnsid import (
     LocalKeyProvider,
     LogRef,
     PreparedRegistryEvent,
+    RegistryConfig,
     SubmissionResult,
 )
 from dnsid._utils import b64url_decode_strict, b64url_encode
@@ -124,6 +125,8 @@ class PublicHTTPS:
 
 class FoundryServer:
     _base_url = "https://registry.example"
+    registry_config = RegistryConfig("https://registry.example", "v1")
+
 
     def __init__(self, provider):
         self.provider = provider

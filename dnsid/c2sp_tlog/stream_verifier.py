@@ -113,6 +113,7 @@ def _verify_stream_lifecycle_steps(
     options: StreamVerifierOptions | None = None,
     *,
     migration_results: dict[int, MigrationVerificationResult] | None = None,
+    allow_empty: bool = False,
 ) -> Generator[MigrationEvent, MigrationVerificationResult, list[VerifiedLifecycleEvent]]:
     """Pause only for authenticated predecessor reads; all validation is shared."""
     opts = options or StreamVerifierOptions()
@@ -240,6 +241,8 @@ def _verify_stream_lifecycle_steps(
         selected.append(candidate)
         candidate.post_keys = _applied_keys(selected, opts)
         applied[candidate.event_id] = candidate
+    if allow_empty and not selected:
+        return []
     verify_lifecycle(selected, opts)
     if opts.cutoff_index is not None:
         cutoff_entry = next((e for e in entries if e.index == opts.cutoff_index), None)

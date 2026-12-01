@@ -28,6 +28,8 @@ class DNSidError(Exception):
     registration_request: dict[str, Any] | None = None
     registration_idempotency_key: str = ""
     registration_response: dict[str, Any] | None = None
+    registration_registry_url: str = ""
+    registration_registry_api: str = ""
 
 
 class ParseError(DNSidError):
@@ -47,6 +49,16 @@ class ValidationError(DNSidError):
 
 class ArgumentError(DNSidError):
     """Caller-supplied argument is invalid (wrong format, reserved field override, etc.)."""
+
+
+class UnsupportedRegistry(DNSidError):
+    """The selected management contract cannot safely perform this operation."""
+
+    def __init__(self, api: str, operation: str) -> None:
+        """Identify the unsupported contract and operation without network work."""
+        super().__init__(f"registry {api} does not support {operation}")
+        self.api = api
+        self.operation = operation
 
 
 class NoActiveSigningKeyError(ArgumentError):

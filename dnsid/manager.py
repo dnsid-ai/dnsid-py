@@ -45,6 +45,7 @@ from ._verification_budget import (
 if TYPE_CHECKING:
     import httpcore
 
+    from .c2sp_tlog.reader import C2spTlogReader
     from .interfaces import AbstractRegistryClient
 
 from ._https_client import _create_https_client, async_fetch_agent_status, async_fetch_jwks
@@ -588,9 +589,12 @@ class IdentityManager:
         """
         self._require_local_identity("publish_client_controlled_record")
         from ._utils import b64url_encode
-        from .exceptions import ValidationError
+        from .exceptions import UnsupportedRegistry, ValidationError
         from .models import DnsIdTxtRecord, publish_allowed_version
+        from .registry_client import _registry_target
 
+        if _registry_target(registry_client).api == "v2":
+            raise UnsupportedRegistry("v2", "client signature publication")
         registration = registry_client.get_registration(self._local_identity.domain)
         if registration is None:
             raise ValidationError("local identity is not registered")
@@ -742,6 +746,7 @@ class IdentityManager:
         previous_provider_reference: str = "",
         target_provider_reference: str = "",
         target_algorithm: str | None = None,
+        confirmation_reader: C2spTlogReader | None = None,
     ) -> KeyRotationResult:
         """Rotate the managed operational key with mandatory recovery hooks.
 
@@ -759,7 +764,10 @@ class IdentityManager:
                 target provider configured to generate that algorithm.
             previous_provider_reference: Stable old-provider reference for cross-provider recovery.
             target_provider_reference: Stable target reference, saved before submission.
-            registry_client: Client implementing the registry rotation API.
+            registry_client: Client implementing the registry rotation API and
+                exposing an explicit resolved ``registry_config``.
+            confirmation_reader: Independently trusted C2SP reader bound to the
+                original stream. Required for ``v2`` before key generation.
             idempotency_key: Caller-chosen key making preparation and
                 submission retry-safe; reuse it for every retry of this
                 rotation.
@@ -779,6 +787,10 @@ class IdentityManager:
             ManagedKeyRotationActivationError: If accepted local reconciliation,
                 persistence, or pause release fails; carries recovery state.
         """
+        from .c2sp_tlog.managed_confirmation import (
+            management_context,
+            validate_rotation_preparation,
+        )
         from .c2sp_tlog.prepared import (
             C2spSignerRole,
             C2spVerificationContext,
@@ -791,6 +803,7 @@ class IdentityManager:
 
         domain = self._local_identity.domain
         lr = self._local_identity.log_ref
+        management = management_context(registry_client, lr, confirmation_reader)
         self._validate_rotation_hooks(persist_rotation, set_application_signing_paused)
         self._validate_rotation_idempotency_key(idempotency_key)
 
@@ -846,6 +859,11 @@ class IdentityManager:
                 f"{prepared.envelope.get('type')!r}"
             )
 
+        if management.api == "v2":
+            if confirmation_reader is None:
+                raise ArgumentError("registry v2 requires proof-backed rotation")
+            validate_rotation_preparation(confirmation_reader, prepared, previous_key)
+
         # Previous-key authorization, then the binding-owned proof of
         # possession.  sign_prepared_event matches the provider's key against
         # the envelope's keys by kid, alg, and RFC 7638 thumbprint, so an
@@ -871,6 +889,8 @@ class IdentityManager:
             application_signing_paused=True,
             previous_provider_reference=previous_provider_reference,
             new_provider_reference=target_provider_reference,
+            registry_url=management.registry_url, registry_api=management.api,
+            confirmation_mode="proof_observation" if management.api == "v2" else "keyed_replay",
         )
         try:
             self._persist_rotation(persist_rotation, result)
@@ -914,6 +934,7 @@ class IdentityManager:
         previous_provider_reference: str = "",
         target_provider_reference: str = "",
         previous_key_provider: KeyProvider | None = None,
+        confirmation_reader: C2spTlogReader | None = None,
     ) -> KeyRotationResult:
         """Resume an exact persisted managed key rotation safely.
 
@@ -940,6 +961,13 @@ class IdentityManager:
         self._validate_rotation_hooks(persist_rotation, set_application_signing_paused)
         rotation = self._clone_rotation(result)
         self._validate_persisted_rotation(rotation)
+        from .c2sp_tlog.managed_confirmation import management_context
+
+        management_context(
+            registry_client, rotation.log_reference, confirmation_reader,
+            saved_url=rotation.registry_url, saved_api=rotation.registry_api,
+            saved_mode=rotation.confirmation_mode,
+        )
         previous, target = self._rotation_target(
             rotation,
             previous_key_provider,
@@ -1007,6 +1035,29 @@ class IdentityManager:
                 cause=exc,
             ) from exc
 
+        if rotation.confirmation_mode == "proof_observation" and (
+            rotation.submission is None or not rotation.submission.accepted
+        ):
+            if confirmation_reader is None:
+                raise ArgumentError("saved rotation requires proof observation")
+            try:
+                confirmed = confirmation_reader.confirm_submission(
+                    rotation.domain, rotation.entry_bytes,
+                    index=rotation.submission.index if rotation.submission else None,
+                )
+                if confirmed is not None:
+                    self._validate_rotation_submission(rotation, confirmed)
+                    rotation = replace(rotation, submission=confirmed)
+                    self._persist_rotation(persist_rotation, rotation)
+            except Exception as cause:
+                raise ManagedKeyRotationSubmissionError(
+                    "managed key-rotation confirmation is unresolved", rotation,
+                    state="pending", transient=True, retry_same_bytes=False, cause=cause,
+                ) from cause
+            if confirmed is None and rotation.submission is not None and (
+                rotation.submission.state == "submitting"
+            ):
+                return rotation
         if rotation.submission is not None and rotation.submission.accepted:
             return self._finish_accepted_rotation(
                 rotation, persist_rotation, set_application_signing_paused, previous, target
@@ -1031,6 +1082,17 @@ class IdentityManager:
     ) -> KeyRotationResult:
         from .exceptions import ManagedKeyRotationSubmissionError
 
+        if rotation.registry_api == "v2":
+            rotation = replace(rotation, submission=SubmissionResult(
+                state="pending", entry_hash=rotation.entry_hash,
+            ))
+            try:
+                self._persist_rotation(persist_rotation, rotation)
+            except Exception as cause:
+                raise ManagedKeyRotationSubmissionError(
+                    "failed to persist submission intent", rotation,
+                    state="pending", transient=True, retry_same_bytes=False, cause=cause,
+                ) from cause
         try:
             submission = registry_client.submit_prepared_event(
                 rotation.domain, rotation.entry_bytes, rotation.idempotency_key
@@ -1038,8 +1100,10 @@ class IdentityManager:
         except Exception as exc:
             from .exceptions import ValidationError, VerificationError
 
-            terminal = isinstance(exc, (ArgumentError, ValidationError)) or (
-                isinstance(exc, VerificationError) and not exc.transient
+            terminal = rotation.registry_api != "v2" and (
+                isinstance(exc, (ArgumentError, ValidationError)) or (
+                    isinstance(exc, VerificationError) and not exc.transient
+                )
             )
             if terminal:
                 raise ManagedKeyRotationSubmissionError(
@@ -1053,7 +1117,8 @@ class IdentityManager:
             submission = SubmissionResult(
                 state="pending",
                 entry_hash=rotation.entry_hash,
-                error_code="TLOG_SUBMISSION_INDETERMINATE",
+                error_code=getattr(exc, "error_code", "") or "TLOG_SUBMISSION_INDETERMINATE",
+                status_code=getattr(exc, "status_code", None),
             )
             candidate = replace(rotation, submission=submission)
             try:
@@ -1065,7 +1130,7 @@ class IdentityManager:
                 self._clone_rotation(candidate),
                 state="pending",
                 transient=True,
-                retry_same_bytes=True,
+                retry_same_bytes=rotation.registry_api != "v2",
                 cause=exc,
             ) from exc
 
@@ -1080,6 +1145,8 @@ class IdentityManager:
                 retry_same_bytes=False,
                 cause=exc,
             ) from exc
+        if rotation.registry_api == "v2" and submission.accepted:
+            submission = replace(submission, state="submitting")
         candidate = replace(rotation, submission=self._clone_submission(submission))
         try:
             self._persist_rotation(persist_rotation, candidate)
@@ -1089,7 +1156,7 @@ class IdentityManager:
                 self._clone_rotation(candidate),
                 state=submission.state,
                 transient=True,
-                retry_same_bytes=submission.state != "rejected",
+                retry_same_bytes=submission.state != "rejected" and rotation.registry_api != "v2",
                 cause=exc,
             ) from exc
         if submission.state == "rejected":
@@ -1341,6 +1408,10 @@ class IdentityManager:
             and prior.entry_hash != submission.entry_hash
         ):
             raise ValidationError("registry reconciled a different rotation entry hash")
+        if rotation.registry_api == "v2" and submission.state == "submitting" and (
+            submission.entry_hash != rotation.entry_hash
+        ):
+            raise ValidationError("journal acknowledgment lacks the exact rotation byte hash")
         if submission.entry_hash and submission.entry_hash != rotation.entry_hash:
             raise ValidationError("submission entry hash does not match persisted bytes")
         if submission.key_id and submission.key_id != rotation.new_kid:

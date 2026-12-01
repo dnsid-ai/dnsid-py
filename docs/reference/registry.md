@@ -101,7 +101,10 @@ from dnsid import RegistryClient
 
 Operator-side client for managing the local agent's own registration.
 
-The primary contract is the DNSid registry API under ``/api/v1``:
+Explicit ``api="v2"`` selects the open server under ``/v2`` without probing
+or fallback. It supports managed creation, reads, and split-signed issuance
+and rotation; product workflows and instance-unsafe mutations fail locally.
+The default ``v1`` contract provides the product API under ``/api/v1``:
 
 * ``POST /api/v1/agent`` — register an agent
 * ``POST /api/v1/agent/{fqdn}/verify`` — request verification
@@ -140,10 +143,14 @@ call.  The signed ``_dnsid`` TXT record is authoritative in DNS, not in
 the registry API — read the effective published values (e.g. ku/su) by
 resolving and verifying the record with ``IdentityManager.verify_domain``.
 
+**Attributes:**
+
+- `registry_config` (`RegistryConfig`): Return a snapshot of the resolved management target, never credentials.
+
 ### `RegistryClient` constructor
 
 ```python
-RegistryClient(base_url: str | None = None, *, api_key: str | None = None, transport_config: TransportConfig | None = None) -> None
+RegistryClient(base_url: str | None = None, *, api_key: str | None = None, api: str = '', transport_config: TransportConfig | None = None) -> None
 ```
 
 Initialize the client with a registry base URL and optional credential.
@@ -151,6 +158,7 @@ Initialize the client with a registry base URL and optional credential.
 **Arguments:**
 
 - `base_url` (`str | None`): HTTPS registry base URL, or HTTP loopback URL for the local registry; defaults to ``DEFAULT_REGISTRY_URL`` (the local registry from ``dnsid local up``). Hosted use requires an explicit URL; see `dnsid.registry_client_from_environment`. A trailing slash is stripped. — default `None`
+- `api` (`str`): Explicit management contract, ``v1`` (default) or ``v2``. Open-server ``v2`` requires an explicit base URL. This does not select public URLs, log trust, record profiles, or an OIDC issuer. — default `''`
 - `transport_config` (`TransportConfig | None`): Effective DNS/TLS settings for SDK-managed requests. — default `None`
 - `api_key` (`str | None`): Owner session or organization API-key credential sent as an ``Authorization: Bearer`` header. Whitespace-only values are treated as absent; without one hosted clients can only read legacy status. The loopback registry does not require a credential. Constructors never read the environment themselves. — default `None`
 
@@ -647,12 +655,12 @@ Submit exact complete canonical entry bytes for append.
 
 ``POST /api/v1/agent/{domain}/tlog/events``
 
-The bytes are sent unchanged as the application/json request body;
-a timeout or indeterminate result is retried with the same bytes and
-the same idempotency key.  The registry's durable idempotency mapping
-returns the original pending/accepted result for the same
-(identity, key, byte-hash) triple and rejects key reuse with
-different bytes.
+Bytes are sent unchanged as application/json. For ``v1``, retry with
+the same bytes and idempotency key. ``v2`` ignores the header; a validated
+HTTP 202 ``submitting`` acknowledgment transfers append recovery to the
+registry. Persist it and observe proof-backed inclusion without posting
+again. Before acknowledgment, reconcile the original stream before any
+exact-byte retry. No method retries a mutation automatically.
 
 ### `async_submit_prepared_event`
 
@@ -810,8 +818,10 @@ Durable recovery state for a managed operational-key rotation.
 
 Entry bytes, their hash, key bindings, and the idempotency key are fixed
 once first persisted. When *activated* is False, call
-``IdentityManager.resume_key_rotation(registry_client, result)`` to retry
-the exact same bytes under the same idempotency key. Application signing
+``IdentityManager.resume_key_rotation(registry_client, result)`` to recover
+the saved bytes at the saved management URL/API. ``v1`` uses keyed replay;
+``v2`` requires a proof reader and observes journal acknowledgments without
+reposting. Application signing
 remains paused until accepted submission, local activation/supersession,
 and durable state reconciliation all complete.
 
@@ -823,9 +833,10 @@ from dnsid import SubmissionResult
 
 Typed result of RegistryClient.submit_prepared_event.
 
-*state* is one of "pending", "submitting", "accepted", or "rejected". A pending or
-otherwise indeterminate submission is retried with the exact same entry
-bytes and idempotency key; the entry is never regenerated.
+*state* is one of "pending", "submitting", "accepted", or "rejected".
+Recover only the saved bytes. ``v1`` retries retain the idempotency key;
+``v2`` journal acknowledgments are observed without reposting. Before an
+unacknowledged ``v2`` retry, reconcile proof-backed inclusion first.
 
 **Attributes:**
 

@@ -21,6 +21,7 @@ from .models import (
     PreparedRegistryEvent,
     PublishedRecord,
     RegistryAgentStatus,
+    RegistryConfig,
     SubmissionResult,
     TLSCertificate,
     TXTRecord,
@@ -690,6 +691,13 @@ class AbstractRegistryClient(ABC):
     verification always fetches the ``su`` endpoint asserted in the signed TXT
     record and never contacts the registry operator API.
     """
+
+    @property
+    def registry_config(self) -> RegistryConfig:
+        """Return the explicit resolved management URL/API, including through wrappers."""
+        from .exceptions import ArgumentError
+
+        raise ArgumentError("injected registry clients must expose registry_config")
 
     @abstractmethod
     def get_registration(self, domain: str) -> AgentRegistration | None:

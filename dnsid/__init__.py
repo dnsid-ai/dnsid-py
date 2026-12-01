@@ -118,6 +118,7 @@ from .exceptions import (
     NoActiveSigningKeyError,
     ParseError,
     RegistryRequestError,
+    UnsupportedRegistry,
     ValidationError,
     VerificationError,
 )
@@ -393,6 +394,7 @@ __all__ = [
     "ParseError",
     "ValidationError",
     "RegistryRequestError",
+    "UnsupportedRegistry",
     "VerificationError",
     "ArgumentError",
     "NoActiveSigningKeyError",

@@ -100,6 +100,24 @@ RegistryRequestError(path: str, status_code: int, error_code: str = '') -> None
 
 Build the error for *path* from the status and the registry's error code.
 
+## `UnsupportedRegistry`
+
+```python
+from dnsid import UnsupportedRegistry
+```
+
+*Bases:* `DNSidError`
+
+The selected management contract cannot safely perform this operation.
+
+### `UnsupportedRegistry` constructor
+
+```python
+UnsupportedRegistry(api: str, operation: str) -> None
+```
+
+Identify the unsupported contract and operation without network work.
+
 ## `LifecycleVerificationError`
 
 ```python

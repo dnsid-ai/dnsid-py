@@ -16,8 +16,9 @@ from .._utils import normalize_fqdn
 from .._verification_budget import remaining_seconds
 from ..exceptions import ArgumentError, DNSidError, RegistryRequestError, VerificationError
 from ..interfaces import KeyProvider
-from ..models import JWK, JWKS, PreparedRegistryEvent, SubmissionResult
+from ..models import JWK, JWKS, PreparedRegistryEvent, RegistryConfig, SubmissionResult
 from .lr import parse_c2sp_tlog_lr
+from .managed_confirmation import management_context
 from .prepared import (
     C2spSignerRole,
     C2spVerificationContext,
@@ -25,6 +26,7 @@ from .prepared import (
     parse_prepared_issuance,
     sign_prepared_event,
 )
+from .reader import C2spTlogReader
 
 
 @dataclass(frozen=True)
@@ -45,6 +47,9 @@ class ManagedIssuanceState:
     terminal_failure: bool = False
     complete: bool = False
     activation_blocked: bool = True
+    registry_url: str = ""
+    registry_api: str = ""
+    confirmation_mode: str = "keyed_replay"
 
 
 class ManagedIssuanceStore(Protocol):
@@ -65,6 +70,11 @@ class ManagedIssuanceStore(Protocol):
 
 class ManagedIssuanceRegistry(Protocol):
     """The existing registry preparation and exact-byte submission surface."""
+
+    @property
+    def registry_config(self) -> RegistryConfig:
+        """Identify the effective management URL and contract through wrappers."""
+        ...
 
     def prepare_issuance(self, domain: str, idempotency_key: str) -> PreparedRegistryEvent:
         """Return untrusted, partially signed bytes."""
@@ -115,6 +125,9 @@ def issuance_rejected(error_code: str, status_code: int | None) -> bool:
         "IDEMPOTENCY_MISMATCH",
         "TLOG_PREPARATION_MISMATCH",
         "TLOG_INVALID_ENTRY",
+        "invalid_entry",
+        "preparation_mismatch",
+        "signature_invalid",
     }
 
 
@@ -123,6 +136,7 @@ def begin_managed_issuance(
     key_provider: KeyProvider, registry_client: ManagedIssuanceRegistry,
     idempotency_key: str, store: ManagedIssuanceStore,
     set_activation_blocked: Callable[[bool], None],
+    confirmation_reader: C2spTlogReader | None = None,
 ) -> ManagedIssuanceState:
     """Persist intent, validate preparation, countersign, persist, and submit.
 
@@ -130,10 +144,15 @@ def begin_managed_issuance(
     An existing operation must be resumed, never prepared under a new key.
     """
     _dependencies(store, registry_client, key_provider, set_activation_blocked)
+    target = management_context(
+        registry_client, log_reference, confirmation_reader, entity_key=entity_public_key,
+    )
     operational = key_provider.signing_key()
     state = ManagedIssuanceState(
         normalize_fqdn(domain, agent_fqdn=True), normalize_fqdn(governance_id),
         log_reference, entity_public_key, operational, idempotency_key,
+        registry_url=target.registry_url, registry_api=target.api,
+        confirmation_mode="proof_observation" if target.api == "v2" else "keyed_replay",
     )
     _validate(state, entity_public_key, log_reference)
     existing = store.create_managed_issuance(copy.deepcopy(state))
@@ -147,6 +166,7 @@ def resume_managed_issuance(
     *, domain: str, log_reference: str, entity_public_key: JWK,
     key_provider: KeyProvider, registry_client: ManagedIssuanceRegistry,
     store: ManagedIssuanceStore, set_activation_blocked: Callable[[bool], None],
+    confirmation_reader: C2spTlogReader | None = None,
 ) -> ManagedIssuanceState:
     """Resume authoritative state, without re-signing fixed bytes.
 
@@ -159,6 +179,11 @@ def resume_managed_issuance(
     if state is None or state.domain != domain:
         raise ArgumentError("no durable managed issuance exists for this domain")
     _validate(state, entity_public_key, log_reference)
+    management_context(
+        registry_client, log_reference, confirmation_reader, entity_key=entity_public_key,
+        saved_url=state.registry_url, saved_api=state.registry_api,
+        saved_mode=state.confirmation_mode,
+    )
     if state.complete:
         if state.activation_blocked:
             return complete_managed_issuance(domain, store, set_activation_blocked)
@@ -171,6 +196,24 @@ def resume_managed_issuance(
             "managed issuance was rejected", state, state="rejected",
         )
     if state.entry_bytes:
+        if state.confirmation_mode == "proof_observation":
+            if confirmation_reader is None:
+                raise ArgumentError("saved issuance requires proof observation")
+            try:
+                confirmed = confirmation_reader.confirm_submission(
+                    state.domain, state.entry_bytes, entity_key=state.entity_public_key,
+                    index=state.submission.index if state.submission else None,
+                )
+            except Exception as cause:
+                raise ManagedIssuanceOperationError(
+                    "managed issuance confirmation is unresolved", state,
+                    state="indeterminate", transient=True, cause=cause,
+                ) from cause
+            if confirmed is not None:
+                _validate_submission(state, confirmed)
+                return _persist(store, replace(state, submission=confirmed))
+            if state.submission is not None and state.submission.state == "submitting":
+                return state
         return _submit(state, registry_client, store)
     key = key_provider.signing_key()
     if key.to_dict() != state.operational_public_key.to_dict():
@@ -345,7 +388,8 @@ def _submit(
             getattr(cause, "error_code", ""), getattr(cause, "status_code", None),
         )
         retry = retry and (
-            not isinstance(cause, VerificationError)
+            state.registry_api == "v2"
+            or not isinstance(cause, VerificationError)
             or isinstance(cause, RegistryRequestError)
             or cause.transient
         )
@@ -359,15 +403,17 @@ def _submit(
         raise ManagedIssuanceOperationError(
             "managed issuance submission failed", state,
             state="rejected" if state.terminal_failure else "indeterminate", transient=retry,
-            retry_same_bytes=retry, cause=cause,
+            retry_same_bytes=retry and state.registry_api != "v2", cause=cause,
         ) from cause
     try:
         _validate_submission(state, result)
     except Exception as cause:
         raise ManagedIssuanceOperationError(
             "managed issuance receipt failed validation", state,
-            state="indeterminate", retry_same_bytes=True, cause=cause,
+            state="indeterminate", retry_same_bytes=state.registry_api != "v2", cause=cause,
         ) from cause
+    if state.registry_api == "v2" and result.accepted:
+        result = replace(result, state="submitting")
     resumable_failure = result.state == "rejected" and not issuance_rejected(
         result.error_code, result.status_code,
     )
@@ -381,7 +427,8 @@ def _submit(
         raise ManagedIssuanceOperationError(
             "registry did not accept managed issuance bytes", state,
             state="indeterminate" if resumable_failure else "rejected",
-            transient=resumable_failure, retry_same_bytes=resumable_failure,
+            transient=resumable_failure,
+            retry_same_bytes=resumable_failure and state.registry_api != "v2",
         )
     return state
 
@@ -393,6 +440,10 @@ def _validate_submission(state: ManagedIssuanceState, result: SubmissionResult) 
         raise ValidationError("invalid managed issuance submission state")
     if result.entry_hash and result.entry_hash != state.entry_hash:
         raise ValidationError("registry receipt refers to different issuance bytes")
+    if state.registry_api == "v2" and result.state == "submitting" and (
+        result.entry_hash != state.entry_hash
+    ):
+        raise ValidationError("journal acknowledgment lacks the exact issuance byte hash")
     if not result.accepted:
         return
     if result.entry_hash != state.entry_hash or (
@@ -414,6 +465,7 @@ def _persist(store: ManagedIssuanceStore, state: ManagedIssuanceState) -> Manage
         raise ManagedIssuanceOperationError(
             "failed to persist managed issuance", state,
             state=state.submission.state if state.submission else "prepared",
-            transient=True, retry_same_bytes=bool(state.entry_bytes), cause=cause,
+            transient=True, retry_same_bytes=bool(state.entry_bytes)
+            and state.registry_api != "v2", cause=cause,
         ) from cause
     return state

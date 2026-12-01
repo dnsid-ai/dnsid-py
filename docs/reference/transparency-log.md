@@ -572,6 +572,19 @@ C2spTlogReader.async async_read_event(ref: LogRef) -> AnyLogEvent
 
 Verify an exact occurrence, its inclusion proof and lifecycle authority.
 
+### `confirm_submission`
+
+```python
+C2spTlogReader.confirm_submission(domain: str, data: bytes, *, entity_key: JWK | None = None, index: int | None = None) -> SubmissionResult | None
+```
+
+Verify one exact saved entry in this stream under the existing trust policy.
+
+Each call has the verification deadline and source byte/history limits.
+Reuse verified history at unchanged checkpoints. No management request or
+append is made; callers persist the result and schedule bounded retries.
+Historical inclusion does not establish current publication readiness.
+
 ## `C2spTlogReaderOptions`
 
 ```python
@@ -986,6 +999,10 @@ from dnsid.c2sp_tlog import ManagedIssuanceRegistry
 
 The existing registry preparation and exact-byte submission surface.
 
+**Attributes:**
+
+- `registry_config` (`RegistryConfig`): Identify the effective management URL and contract through wrappers.
+
 ### `prepare_issuance`
 
 ```python
@@ -1361,7 +1378,7 @@ from dnsid.c2sp_tlog import begin_managed_issuance
 ```
 
 ```python
-begin_managed_issuance(*, domain: str, governance_id: str, log_reference: str, entity_public_key: JWK, key_provider: KeyProvider, registry_client: ManagedIssuanceRegistry, idempotency_key: str, store: ManagedIssuanceStore, set_activation_blocked: Callable[[bool], None]) -> ManagedIssuanceState
+begin_managed_issuance(*, domain: str, governance_id: str, log_reference: str, entity_public_key: JWK, key_provider: KeyProvider, registry_client: ManagedIssuanceRegistry, idempotency_key: str, store: ManagedIssuanceStore, set_activation_blocked: Callable[[bool], None], confirmation_reader: C2spTlogReader | None = None) -> ManagedIssuanceState
 ```
 
 Persist intent, validate preparation, countersign, persist, and submit.
@@ -1938,7 +1955,7 @@ from dnsid.c2sp_tlog import resume_managed_issuance
 ```
 
 ```python
-resume_managed_issuance(*, domain: str, log_reference: str, entity_public_key: JWK, key_provider: KeyProvider, registry_client: ManagedIssuanceRegistry, store: ManagedIssuanceStore, set_activation_blocked: Callable[[bool], None]) -> ManagedIssuanceState
+resume_managed_issuance(*, domain: str, log_reference: str, entity_public_key: JWK, key_provider: KeyProvider, registry_client: ManagedIssuanceRegistry, store: ManagedIssuanceStore, set_activation_blocked: Callable[[bool], None], confirmation_reader: C2spTlogReader | None = None) -> ManagedIssuanceState
 ```
 
 Resume authoritative state, without re-signing fixed bytes.

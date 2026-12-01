@@ -93,6 +93,8 @@ def validate_operation(document: dict[str, Any], key: OperationKey | None = None
         canonical_bytes(document)  # Also rejects invalid Unicode in unknown members.
         if type(document.get("schemaVersion")) is not int or document["schemaVersion"] != 1:
             raise ValueError("unsupported recovery schemaVersion")
+        if document.get("registryApi", "v1") != "v1":
+            raise ValueError("Foundry recovery requires registryApi v1")
         phase = document.get("phase")
         if phase not in _PHASES:
             raise ValueError("unsupported recovery phase")

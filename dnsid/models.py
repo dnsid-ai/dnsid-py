@@ -217,11 +217,22 @@ class RegistryConfig:
     fetches the signed record.su endpoint.
 
     Attributes:
-        registry_url: Registry base URL. ``""`` (absent) lets the RegistryClient
-            constructor default to ``DEFAULT_REGISTRY_URL``.
+        registry_url: Base URL without the management prefix. Omission permits
+            the loopback default only for ``v1``; ``v2`` requires an explicit URL.
+        api: ``v1`` (product) or ``v2`` (open server). ``""`` preserves absence
+            during loading/merging; construction defaults it to ``v1``. This
+            selects management behavior, not protocol profiles or log trust.
     """
 
     registry_url: str = ""
+    api: str = ""
+
+    def __post_init__(self) -> None:
+        """Reject unknown contracts while preserving an omitted API for merging."""
+        from .exceptions import ArgumentError
+
+        if not isinstance(self.api, str) or self.api not in {"", "v1", "v2"}:
+            raise ArgumentError("registry api must be v1 or v2")
 
 
 # ---------------------------------------------------------------------------
@@ -1829,7 +1840,7 @@ class AgentRegistrationInput:
     public_key_jwk: JWK | None = None
     environment: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)
-    managed: bool = False
+    managed: bool | None = None
     capabilities_url: str = ""
     name: str = ""
     zone_id: str = ""
@@ -1876,9 +1887,10 @@ class AgentRegistration:
     publication_config: PublicationConfig | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
     oidc_issuer_url: str = ""
-    # Immutable registry agent ID, needed by revoke_agent for safe retries.
+    # Immutable in v1; v2 reuses the FQDN and needs the original log stream too.
     # Last on purpose: the dataclass is public and positional callers exist.
     id: str = ""
+    registry_api: str = "v1"
 
 
 @dataclass
@@ -2033,9 +2045,10 @@ _PRIVATE_JWK_MEMBERS: frozenset[str] = frozenset({"d", "p", "q", "dp", "dq", "qi
 class SubmissionResult:
     """Typed result of RegistryClient.submit_prepared_event.
 
-    *state* is one of "pending", "submitting", "accepted", or "rejected". A pending or
-    otherwise indeterminate submission is retried with the exact same entry
-    bytes and idempotency key; the entry is never regenerated.
+    *state* is one of "pending", "submitting", "accepted", or "rejected".
+    Recover only the saved bytes. ``v1`` retries retain the idempotency key;
+    ``v2`` journal acknowledgments are observed without reposting. Before an
+    unacknowledged ``v2`` retry, reconcile proof-backed inclusion first.
     """
 
     state: str
@@ -2062,8 +2075,10 @@ class KeyRotationResult:
 
     Entry bytes, their hash, key bindings, and the idempotency key are fixed
     once first persisted. When *activated* is False, call
-    ``IdentityManager.resume_key_rotation(registry_client, result)`` to retry
-    the exact same bytes under the same idempotency key. Application signing
+    ``IdentityManager.resume_key_rotation(registry_client, result)`` to recover
+    the saved bytes at the saved management URL/API. ``v1`` uses keyed replay;
+    ``v2`` requires a proof reader and observes journal acknowledgments without
+    reposting. Application signing
     remains paused until accepted submission, local activation/supersession,
     and durable state reconciliation all complete.
     """
@@ -2083,6 +2098,9 @@ class KeyRotationResult:
     application_signing_paused: bool = False
     previous_provider_reference: str = ""
     new_provider_reference: str = ""
+    registry_url: str = ""
+    registry_api: str = ""
+    confirmation_mode: str = "keyed_replay"
 
 
 # ---------------------------------------------------------------------------

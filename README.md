@@ -929,6 +929,8 @@ RegistryClient("https://api.dnsid.ai").get_agent_status("agent.example")
 `base_url` must be HTTPS, or HTTP on loopback. Constructors never read the
 environment; only `registry_client_from_environment()` does.
 
+The following product workflows use the default `api="v1"` contract (`/api/v1`).
+
 Registration accepts an exact `domain`, `root_domain`, or `governance_domain`.
 Public-key-only input gets a managed sandbox name. Assigned names require
 `public_key_jwk`; the registry determines hosting even for an exact domain.
@@ -968,6 +970,55 @@ its proof challenge; only legacy status is public. Calling a hosted mutation wit
 appears in `repr()`/`str()`, exceptions, or logs. See the
 [registry reference](https://github.com/dnsid-ai/dnsid-py/blob/main/docs/reference/registry.md) for the full method list and how to
 inspect the registry-managed signed record (effective `ku`/`su`).
+
+### Open DNSid Server (`v2`)
+
+Select the [open server](https://github.com/dnsid-ai/server) explicitly:
+
+```python
+client = RegistryClient("https://registry.example", api="v2", api_key="<operator token>")
+registration = client.register_agent(AgentRegistrationInput(public_key_jwk=operational_key))
+```
+
+`v2` uses `/v2` and requires an explicit base URL without that prefix. You can
+also set `DNSID_REGISTRY_URL` and `DNSID_REGISTRY_API=v2`. Selection does not
+probe or fall back to another API, change public URLs, or select verification
+trust. Non-loopback calls require credentials; failed authentication never
+retries anonymously.
+
+Creation supports an optional domain, public operational key, name, and
+capabilities URL. The key is required even with an exact domain. Omit `managed`
+or set it to `True`; `False`, GI/root/zone/tier/environment selectors, nonempty
+metadata, and creation idempotency keys raise `UnsupportedRegistry` locally.
+Creation has no replay guarantee. Save `registry_url`, `registry_api`, `id`,
+`domain`, and the original `publication_config`, especially its `log_ref`.
+Registration errors retain `registration_registry_url` and
+`registration_registry_api` with the exact request and known response. Do not
+repeat an uncertain creation or reconcile it from a matching name or key alone.
+The server can reuse both a domain and its ID for a different stream.
+
+Issuance and rotation require `confirmation_reader=` on both begin and resume,
+using a `C2spTlogReader` bound to the original stream with independent log,
+witness, and entity trust. Recovery records save the resolved management URL/API
+and confirmation mode. Injected clients and wrappers must expose a
+`registry_config` property with an explicit resolved `RegistryConfig`.
+A changed target or a missing confirmation dependency fails before preparation,
+key generation, or a resume request.
+
+A valid HTTP 202 acknowledgment transfers append recovery to the registry.
+Resume observes exact-byte inclusion without posting again, even after a later
+head or same-name replacement. Before acknowledgment, resume checks log evidence
+before an exact-byte retry. Each resume makes one bounded observation; callers
+must impose a finite retry deadline and attempt count. Existing log-source byte
+and history limits apply, and unchanged checkpoints reuse verified history.
+Acceptance does not release issuance activation or rotation signing pauses until
+the existing public-readiness and durable-activation checks complete.
+
+`v2` rejects revoke, retire, cancel, and unregister because the server cannot
+atomically check the original registration instance. Foundry, organization
+onboarding, Live/proof, client signature publication, and remote verification
+remain product-only operations. Readiness and OIDC issuer approval remain
+separate from management API selection.
 
 ## Registration groundwork
 
@@ -1065,7 +1116,8 @@ or environment variables; loading is a separate step, below.
 
 | Field | Default | Description |
 |---|---|---|
-| `registry_url` | `""` | DNSid registry base URL; absent lets `RegistryClient` default to the local registry (`http://127.0.0.1:7755`), set `DNSID_REGISTRY_URL` for hosted |
+| `registry_url` | `""` | Base URL without a management prefix; absent defaults to `http://127.0.0.1:7755` for `v1` only. Required for `v2`. |
+| `api` | `""` | Omitted until construction, then `v1`; explicitly select `v2` for the open server. Other values fail locally. |
 
 ### Loading configuration
 
@@ -1105,6 +1157,7 @@ with ordinary identity fields, including the `DNSID_DOMAIN` and
 | `DNSID_DNS_SERVER`, `DNSID_CA_BUNDLE`, `DNSID_PRIVATE_HOSTS` (comma-separated) | `dnsid.transport.*` |
 | `DNSID_LOG_POLICY_URL`, `DNSID_LOG_POLICY_FILE`, `DNSID_LOG_TRUST_PROFILE_FILE` | `log_trust` (exactly one variant; `{"managed": true}` is file/code only) |
 | `DNSID_REGISTRY_URL` | `registry.registry_url` |
+| `DNSID_REGISTRY_API` | `registry.api` (`v1` or `v2`) |
 | `DNSID_API_KEY` | Read directly by `registry_client_from_environment()`; never included in loaded configuration |
 | `DNSID_CONFIG_DIR`, `DNSID_KEY_STORE` | `key_source.cli_directory`, `key_source.key_store_path` |
 
@@ -1118,7 +1171,8 @@ loaded identity strings, `transport.dns_server`/`ca_bundle_path`,
 `registry.registry_url` (`""`), `verification.status_check_interval` (zero),
 `transport.private_address_hosts` (empty), or `key_source` paths (`None`).
 `verification.dnssec_mode=None` is also absent; set `AUTO` explicitly to
-replace another mode. To clear a loaded field, edit the merged config before
+replace another mode. Explicit `RegistryConfig(api="v1")` replaces a loaded
+`v2`; changing only the URL retains the loaded API. To clear a loaded field, edit the merged config before
 `construct_identity_manager`. `trusted_entities=[]` is present and denies all.
 
 ## Examples

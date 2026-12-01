@@ -313,7 +313,7 @@ published record's version against the configured publish profile.
 ### `rotate_operational_key`
 
 ```python
-IdentityManager.rotate_operational_key(registry_client: AbstractRegistryClient, *, idempotency_key: str, persist_rotation: KeyRotationPersistenceHook, set_application_signing_paused: ApplicationSigningPauseHook, target_key_provider: KeyProvider | None = None, previous_provider_reference: str = '', target_provider_reference: str = '', target_algorithm: str | None = None) -> KeyRotationResult
+IdentityManager.rotate_operational_key(registry_client: AbstractRegistryClient, *, idempotency_key: str, persist_rotation: KeyRotationPersistenceHook, set_application_signing_paused: ApplicationSigningPauseHook, target_key_provider: KeyProvider | None = None, previous_provider_reference: str = '', target_provider_reference: str = '', target_algorithm: str | None = None, confirmation_reader: C2spTlogReader | None = None) -> KeyRotationResult
 ```
 
 Rotate the managed operational key with mandatory recovery hooks.
@@ -331,7 +331,8 @@ activation/supersession, and durable activation state.
 - `target_algorithm` (`str | None`): Selected JOSE algorithm; defaults to the previous key's algorithm. Changing it requires an explicit value and a target provider configured to generate that algorithm. — default `None`
 - `previous_provider_reference` (`str`): Stable old-provider reference for cross-provider recovery. — default `''`
 - `target_provider_reference` (`str`): Stable target reference, saved before submission. — default `''`
-- `registry_client` (`AbstractRegistryClient`): Client implementing the registry rotation API.
+- `registry_client` (`AbstractRegistryClient`): Client implementing the registry rotation API and exposing an explicit resolved ``registry_config``.
+- `confirmation_reader` (`C2spTlogReader | None`): Independently trusted C2SP reader bound to the original stream. Required for ``v2`` before key generation. — default `None`
 - `idempotency_key` (`str`): Caller-chosen key making preparation and submission retry-safe; reuse it for every retry of this rotation.
 - `persist_rotation` (`KeyRotationPersistenceHook`): Mandatory durable persistence hook. It receives an isolated copy of every recoverable state transition.
 - `set_application_signing_paused` (`ApplicationSigningPauseHook`): Mandatory hook that enforces the application-signing pause boundary.
@@ -350,7 +351,7 @@ activation/supersession, and durable activation state.
 ### `resume_key_rotation`
 
 ```python
-IdentityManager.resume_key_rotation(registry_client: AbstractRegistryClient, result: KeyRotationResult, *, persist_rotation: KeyRotationPersistenceHook, set_application_signing_paused: ApplicationSigningPauseHook, target_key_provider: KeyProvider | None = None, previous_provider_reference: str = '', target_provider_reference: str = '', previous_key_provider: KeyProvider | None = None) -> KeyRotationResult
+IdentityManager.resume_key_rotation(registry_client: AbstractRegistryClient, result: KeyRotationResult, *, persist_rotation: KeyRotationPersistenceHook, set_application_signing_paused: ApplicationSigningPauseHook, target_key_provider: KeyProvider | None = None, previous_provider_reference: str = '', target_provider_reference: str = '', previous_key_provider: KeyProvider | None = None, confirmation_reader: C2spTlogReader | None = None) -> KeyRotationResult
 ```
 
 Resume an exact persisted managed key rotation safely.
