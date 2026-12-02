@@ -206,12 +206,14 @@ Async variant of `register_agent` with the same validation and errors.
 RegistryClient.register_live_agent(input: LiveAgentRegistrationInput, idempotency_key: str) -> LiveProvisioningResponse
 ```
 
-Start managed Live registration and return its validated proof challenge.
+Start managed Live registration and return the assigned identity.
 
 ``POST /api/v1/agent`` sends fixed ``tier="live"`` and ``managed=true``
-discriminators. Sign the exact base64url-decoded ``challenge_message``
-bytes; use the derived `LiveProvisioningResponse.domain` for the
-proof route.
+discriminators. No registration nonce/proof exchange is needed: continue
+from `LiveProvisioningResponse.agent_id` and ``domain`` to bilateral
+ISSUANCE. ``challenge`` and ``challenge_message`` are optional compatibility
+metadata from older registries and are not validated unless they are the
+only source of the domain.
 
 ### `async_register_live_agent`
 
@@ -353,6 +355,10 @@ RegistryClient.submit_live_proof(domain: str, request: LiveProofRequest) -> Live
 
 Submit signed proof for managed Live provisioning.
 
+.. deprecated:: 0.38
+    The registry no longer needs a registration proof; continue from the
+    assigned identity to ISSUANCE. Removal is tracked by dnsid#3638.
+
 ``POST /api/v1/agent/{domain}/proof`` requires owner/session/API-key
 credentials, not an agent bearer token. ``request.request_id`` is sent
 as the required ``Idempotency-Key`` header.
@@ -372,6 +378,10 @@ RegistryClient.reissue_live_proof(domain: str, request: LiveProofReissueRequest)
 ```
 
 Request a replacement challenge for an expired managed Live proof.
+
+.. deprecated:: 0.38
+    The registry no longer needs a registration proof; continue from the
+    assigned identity to ISSUANCE. Removal is tracked by dnsid#3638.
 
 ``POST /api/v1/agent/{domain}/proof/reissue`` requires owner/session/API-key
 credentials, not an agent bearer token. ``request.request_id`` is sent
@@ -700,7 +710,7 @@ Input for the dedicated managed Live registration operation.
 from dnsid import LiveChallengeTranscript
 ```
 
-Validated transcript encoded by a managed Live proof challenge.
+Validated transcript encoded by a deprecated managed Live proof challenge.
 
 ## `LiveProvisioningResponse`
 
@@ -708,7 +718,10 @@ Validated transcript encoded by a managed Live proof challenge.
 from dnsid import LiveProvisioningResponse
 ```
 
-Proof challenge returned when managed Live provisioning starts.
+Assigned identity returned when managed Live provisioning starts.
+
+``challenge``, ``challenge_message`` and ``challenge_transcript`` are deprecated
+compatibility metadata. No registration proof is required.
 
 ## `LiveProofRequest`
 
@@ -716,7 +729,7 @@ Proof challenge returned when managed Live provisioning starts.
 from dnsid import LiveProofRequest
 ```
 
-Signed proof submitted after managed Live registration.
+Deprecated signed proof for managed Live registration (no longer required).
 
 ## `LiveProofResponse`
 
@@ -724,7 +737,7 @@ Signed proof submitted after managed Live registration.
 from dnsid import LiveProofResponse
 ```
 
-Durable handoff status returned after managed Live proof.
+Deprecated handoff status returned after managed Live proof.
 
 ## `LiveProofReissueRequest`
 
@@ -732,7 +745,7 @@ Durable handoff status returned after managed Live proof.
 from dnsid import LiveProofReissueRequest
 ```
 
-Request for a replacement managed Live proof challenge.
+Deprecated request for a replacement managed Live proof challenge.
 
 The original public key is local validation context and is not sent to the
 registry.
@@ -743,7 +756,7 @@ registry.
 from dnsid import LiveProofReissueResponse
 ```
 
-Replacement challenge returned for an expired managed Live proof.
+Deprecated replacement challenge returned for an expired managed Live proof.
 
 ## `LifecycleResult`
 

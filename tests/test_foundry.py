@@ -59,7 +59,6 @@ from dnsid.models import (
     AgentRegistration,
     DnsIdTxtRecord,
     IssuanceEvent,
-    LiveProofResponse,
     PublicationConfig,
     TLSCertificate,
     TXTRecord,
@@ -148,13 +147,10 @@ class FoundryServer:
         self.prepared = None
         self.created = []
         self.submitted = []
-        self.proofs = []
-        self.reissues = []
         self.prepare_calls = 0
         self.submit_error = None
         self.lose_create = False
         self.competitor = False
-        self.lose_proof = False
         self.reader = Mock(spec=C2spTlogReader)
         self.reader._load_complete_history.side_effect = self.load_history
         self.reader.verify_non_revocation.return_value = SimpleNamespace(logged_state="ACTIVE")
@@ -239,22 +235,9 @@ class FoundryServer:
         )
 
     def submit_live_proof(self, domain, request):
-        self.proofs.append(request)
-        self.status = "VERIFIED"
-        if self.lose_proof:
-            raise TimeoutError("lost proof response")
-        return LiveProofResponse(request.request_id, "id-1", "PROVISIONING")
+        raise AssertionError("Foundry must not submit a registration proof")
 
-    def reissue_live_proof(self, domain, request):
-        self.reissues.append(request)
-        self.proof_expired = False
-        response = _live_provisioning_from_response(
-            self.challenge(
-                request.public_key_jwk, request.request_id, challenge="replacement-nonce"
-            ),
-            request.public_key_jwk,
-        )
-        return response
+    reissue_live_proof = submit_live_proof
 
     def prepare_issuance(self, domain, idempotency_key):
         self.prepare_calls += 1
@@ -826,7 +809,7 @@ def test_polling_backoff_doubles_from_one_second_and_caps_at_fifteen(setup, monk
         def registration(domain):
             nonlocal attempts
             attempts += 1
-            server.status = "PROVISIONING" if attempts <= 6 else "VERIFIED"
+            server.status = "PENDING" if attempts <= 6 else "PROVISIONING"
             return original(domain)
 
         server.get_registration = registration
@@ -996,73 +979,115 @@ def test_interrupted_issuance_retries_identical_bytes_after_restart(setup):
     assert server.submitted[-1] == original and server.prepare_calls == 1
 
 
-def test_expired_unused_proof_reissued_and_exact_bytes_signed(setup):
-    server, store, arguments = setup
-    server.proof_required = server.proof_expired = True
-    server.status = "VERIFICATION"
-    with create("billing-agent", **arguments) as identity:
-        initial = saved(store)
-        assert not server.proofs
-        identity.active()
-        proof = saved(store)["proof"]
-        request = server.proofs[0]
-        assert request.public_key_jwk.verify(
-            b64url_decode_strict(proof["challengeMessage"]),
-            b64url_decode_strict(request.signature),
-        )
-        assert proof["challengeMessage"] != initial["proof"]["challengeMessage"]
-        assert request.request_id == initial["requestId"]
-        assert len(server.created) == len(server.reissues) == 1
-
-
-def test_proof_lost_response_resumes_from_registry_state(setup):
-    server, store, arguments = setup
-    server.proof_required = server.lose_proof = True
-    server.status = "VERIFICATION"
-    with create("billing-agent", **arguments) as identity:
-        with pytest.raises(FoundryError):
-            identity.active()
-    with create("billing-agent", **arguments) as identity:
-        identity.active()
-    assert len(server.proofs) == len(server.created) == 1 and not server.reissues
-
-
-@pytest.mark.parametrize("lost_response", [False, True])
-def test_proof_outcome_moves_to_identity_known_before_issuance(setup, lost_response):
+@pytest.mark.parametrize("expired", [False, True])
+@pytest.mark.parametrize("wire_domain", [False, True])
+def test_compatibility_challenge_is_ignored_and_never_signed(setup, expired, wire_domain):
     server, store, arguments = setup
     server.proof_required = True
-    server.status = "VERIFICATION"
-    server.lose_proof = lost_response
-    transitions = []
-    original_save = store.save
-
-    def save_transition(key, document):
-        transitions.append(copy.deepcopy(document))
-        original_save(key, document)
-
-    store.save = save_transition
+    server.proof_expired = expired
+    if wire_domain:
+        original = server.challenge
+        server.challenge = lambda *args, **kwargs: dict(original(*args, **kwargs), domain=DOMAIN)
+    server.status = "PROVISIONING"
     with create("billing-agent", **arguments) as identity:
-        assert saved(store)["phase"] == "proof-pending"
-        if lost_response:
-            with pytest.raises(FoundryError):
-                identity.active()
-            assert saved(store)["phase"] == "proof-pending"
+        assert identity.domain == DOMAIN
+        assert saved(store)["phase"] == "identity-known"
+        assert "proof" not in saved(store)
         identity.active()
-    assert any(item["phase"] == "proof-pending" for item in transitions)
-    pending_issuance = [
-        item
-        for item in transitions
-        if "issuance" in item
-        and (item["issuance"].get("submission", {}).get("state") != "accepted")
-    ]
-    assert pending_issuance
-    for item in pending_issuance:
-        assert item["phase"] == "identity-known"
-        assert "outcome" in item["proof"]
-    for item in transitions:
-        if item.get("proof", {}).get("outcome") is not None:
-            assert item["phase"] != "proof-pending"
-    assert len(server.proofs) == 1
+        assert identity.state == "ACTIVE"
+    assert len(server.created) == len(server.submitted) == 1
+
+
+def test_transcript_free_create_stays_provisioning_until_issuance(setup):
+    server, store, arguments = setup
+    server.status = "PROVISIONING"
+    statuses = []
+    original = server.submit_prepared_event
+
+    def submit(domain, data, key):
+        statuses.append(server.status)
+        return original(domain, data, key)
+
+    server.submit_prepared_event = submit
+    with create("billing-agent", **arguments) as identity:
+        identity.active()
+        assert identity.state == "ACTIVE"
+    assert statuses == ["PROVISIONING"]
+    assert saved(store)["phase"] == "complete" and "proof" not in saved(store)
+
+
+def test_provisioning_without_publication_waits(setup, monkeypatch):
+    server, store, arguments = setup
+    monkeypatch.setattr("dnsid.foundry._workflow.time.sleep", lambda delay: None)
+    server.status = "PROVISIONING"
+    publication, server.publication = server.publication, None
+    reads = 0
+    original = server.get_registration
+
+    def registration(domain):
+        nonlocal reads
+        reads += 1
+        if reads == 3:
+            server.publication = publication
+        return original(domain)
+
+    server.get_registration = registration
+    with create("billing-agent", **arguments) as identity:
+        identity.active()
+    assert reads >= 3 and len(server.submitted) == 1
+
+
+def test_late_issuance_signature_resumes_on_next_active(setup, monkeypatch):
+    server, store, arguments = setup
+    monkeypatch.setattr("dnsid.foundry._workflow.time.sleep", lambda delay: None)
+    server.status = "PROVISIONING"
+    original = server.submit_prepared_event
+    late = True
+
+    def submit(domain, data, key):
+        server.submitted.append((domain, data, key))
+        if late:
+            return SubmissionResult(
+                "pending", error_code="TLOG_SUBMISSION_BUSY", status_code=202,
+            )
+        server.submitted.pop()
+        return original(domain, data, key)
+
+    server.submit_prepared_event = submit
+    with create("billing-agent", **arguments) as identity:
+        with pytest.raises(FoundryDeadline):
+            identity.active(timeout=0.05)
+        assert saved(store)["phase"] == "identity-known"
+        assert server.status == "PROVISIONING"
+        late = False
+        identity.active()
+        assert identity.state == "ACTIVE"
+    assert len(server.created) == 1
+    assert len({(data, key) for _, data, key in server.submitted}) == 1
+
+
+@pytest.mark.parametrize("state", ["prepared", "submitting", "accepted"])
+def test_saved_proof_pending_operation_resumes_without_proof(setup, state):
+    server, store, arguments = setup
+    server.status = "PROVISIONING"
+    with create("billing-agent", **arguments) as identity:
+        key = (server._base_url, ORG, "billing-agent")
+        with store.lock(key):
+            document = store.load(key)
+            document["phase"] = "proof-pending"
+            document["proof"] = {
+                "challenge": "proof-nonce",
+                "challengeMessage": "e30",
+                "signature": "c2ln",
+                "submissionState": state,
+            }
+            store.save(key, document)
+    with create("billing-agent", **arguments) as identity:
+        identity.active()
+    record = saved(store)
+    assert record["phase"] == "complete"
+    assert record["proof"]["submissionState"] == state
+    assert len(server.created) == len(server.submitted) == 1
 
 
 @pytest.mark.parametrize("evidence", ["valid", "missing-rotation", "wrong-ku"])
@@ -1466,8 +1491,6 @@ def test_core_does_not_reexport_foundry_create():
     [
         "creation-intent",
         "identity-known",
-        "proof-signature",
-        "proof-submitting",
         "publication",
         "entity",
         "issuance-intent",
@@ -1482,18 +1505,15 @@ def test_core_does_not_reexport_foundry_create():
 def test_interruption_at_each_durable_boundary(setup, boundary):
     server, store, arguments = setup
     server.proof_required = True
-    server.status = "VERIFICATION"
+    server.status = "PROVISIONING"
     save = store.save
     failures = []
 
     def interrupted(key, document):
         issuance = document.get("issuance", {})
-        proof = document.get("proof", {})
         conditions = {
             "creation-intent": "identityId" not in document,
             "identity-known": "identityId" in document,
-            "proof-signature": "signature" in proof and proof.get("submissionState") == "prepared",
-            "proof-submitting": proof.get("submissionState") == "submitting",
             "publication": "publicationConfig" in document,
             "entity": "entityPublicKey" in document,
             "issuance-intent": bool(issuance),
@@ -1621,69 +1641,6 @@ def test_provider_without_cancellation_checked_after_call(setup):
     with pytest.raises(FoundryDeadline):
         create("billing-agent", **arguments, timeout=0.005)
     assert not server.created
-
-
-@pytest.mark.parametrize("used", [False, True])
-def test_expired_unknown_proof_outcome_reissues_or_waits(setup, monkeypatch, used):
-    server, store, arguments = setup
-    server.proof_required = server.proof_expired = True
-    server.status = "VERIFICATION"
-    monkeypatch.setattr("dnsid.foundry._workflow.time.sleep", lambda delay: None)
-    status_reads = []
-    if used:
-        def reject_reissue(domain, request):
-            server.reissues.append(request)
-            raise RegistryRequestError("/proof/reissue", 409, "INVALID_TRANSITION")
-
-        registration = server.get_registration
-
-        def advance_status(domain):
-            result = registration(domain)
-            status_reads.append(result.registry_status)
-            if server.reissues:
-                server.status = "VERIFIED"
-            return result
-
-        server.reissue_live_proof = reject_reissue
-        server.get_registration = advance_status
-
-    with create("billing-agent", **arguments) as identity:
-        key = (server._base_url, ORG, "billing-agent")
-        with store.lock(key):
-            document = store.load(key)
-            proof = document["proof"]
-            proof["signature"] = b64url_encode(
-                arguments["key_provider"].sign(
-                    b64url_decode_strict(proof["challengeMessage"]),
-                )
-            )
-            proof["submissionState"] = "submitting"
-            original = copy.deepcopy(proof)
-            store.save(key, document)
-        identity.active()
-        record = saved(store)
-        proof = record["proof"]
-        assert record["phase"] == "complete"
-        assert proof["outcome"] in {"VERIFIED", "PROVISIONING"}
-        assert len(server.created) == len(server.reissues) == 1
-        assert server.reissues[0].request_id == document["requestId"]
-        assert server.reissues[0].public_key_jwk.to_dict() == document["initialPublicKey"]
-        if used:
-            assert status_reads == ["VERIFICATION", "VERIFICATION", "VERIFIED"]
-            assert not server.proofs
-            assert proof["challengeMessage"] == original["challengeMessage"]
-            assert proof["signature"] == original["signature"]
-        else:
-            assert len(server.proofs) == 1
-            assert proof["challenge"] != original["challenge"]
-            assert proof["challengeMessage"] != original["challengeMessage"]
-            assert proof["signature"] != original["signature"]
-            assert server.proofs[0].challenge == proof["challenge"]
-            assert server.proofs[0].signature == proof["signature"]
-            assert server.proofs[0].public_key_jwk.verify(
-                b64url_decode_strict(proof["challengeMessage"]),
-                b64url_decode_strict(proof["signature"]),
-            )
 
 
 @pytest.mark.parametrize("status", ["RETIRED", "REVOKED", "ERROR", "CANCELLED", "REJECTED"])

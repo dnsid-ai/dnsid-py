@@ -957,13 +957,16 @@ bytes with the active key and submit via
 [examples/a2a/startup.py](https://github.com/dnsid-ai/dnsid-py/blob/main/examples/a2a/startup.py) for the complete
 register → verify → challenge → publish sequence.
 
-Managed Live uses the separate `register_live_agent()` operation. Sign the exact
-bytes obtained by base64url-decoding its `challenge_message`, and send proof to
-its derived `domain`. A successful `reissue_live_proof()` response supersedes all
-older challenges: only the latest challenge and message may be signed or submitted.
+Managed Live uses the separate `register_live_agent()` operation. It returns the
+assigned `agent_id` and `domain`; continue from that identity to bilateral
+ISSUANCE. Live registration no longer needs a nonce/proof exchange, so do not sign
+`challenge_message`. The agent stays `PROVISIONING` until ISSUANCE is accepted.
+`submit_live_proof()` and `reissue_live_proof()` are deprecated, emit
+`DeprecationWarning`, and will be removed with the registry routes
+(Identity-Digital/dnsid#3638).
 
-Live status requires owner/session/API-key authentication because it can expose
-its proof challenge; only legacy status is public. Calling a hosted mutation without
+Live status requires owner/session/API-key authentication; only legacy status is
+public. Calling a hosted mutation without
 `api_key` raises `ArgumentError` before any request is sent. The credential never
 appears in `repr()`/`str()`, exceptions, or logs. See the
 [registry reference](https://github.com/dnsid-ai/dnsid-py/blob/main/docs/reference/registry.md) for the full method list and how to
