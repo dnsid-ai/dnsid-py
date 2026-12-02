@@ -5,8 +5,8 @@ from unittest.mock import Mock, patch
 import httpx
 import pytest
 
-from dnsid import LocalKeyProvider, RegistryClient, SubmissionResult
-from dnsid.exceptions import RegistryRequestError, ValidationError
+from dnsid import LiveProofRequest, LocalKeyProvider, RegistryClient, SubmissionResult
+from dnsid.exceptions import RegistryRequestError, ValidationError, VerificationError
 from dnsid.foundry._issuance import IssuanceRegistry
 from dnsid.registry_client import _live_provisioning_from_response
 from tests.test_foundry import DOMAIN, FoundryServer
@@ -34,15 +34,36 @@ def test_challenge_free_replay_domain_present_absent_or_invalid():
         )
 
 
-def test_wire_domain_must_match_challenge_after_normalization():
+def test_wire_domain_wins_and_compatibility_transcript_is_not_read():
     provider = LocalKeyProvider.generate()
     server = FoundryServer(provider)
     raw = server.challenge(provider.signing_key(), "request-1")
     raw["domain"] = "Agent.Example.COM."
-    assert _live_provisioning_from_response(raw, provider.signing_key()).domain == DOMAIN
-    raw["domain"] = "other.example.com"
-    with pytest.raises(ValidationError):
-        _live_provisioning_from_response(raw, provider.signing_key())
+    raw["challenge_message"] = "not-a-transcript"
+    result = _live_provisioning_from_response(raw, provider.signing_key())
+    assert result.domain == DOMAIN and result.challenge_transcript is None
+
+
+def test_challenge_members_are_optional():
+    provider = LocalKeyProvider.generate()
+    raw = {"request_id": "request-1", "agent_id": "id-1", "status": "PROVISIONING"}
+    result = _live_provisioning_from_response(dict(raw, domain=DOMAIN), provider.signing_key())
+    assert (result.domain, result.challenge, result.challenge_message) == (DOMAIN, "", "")
+    with pytest.raises(VerificationError):
+        _live_provisioning_from_response(dict(raw, challenge=7), provider.signing_key())
+
+
+def test_live_proof_routes_warn_deprecated():
+    with RegistryClient("https://registry.example", api_key="test-placeholder") as client:
+        response = httpx.Response(202, json={"request_id": "r", "agent_id": "a", "status": "s"})
+        with (
+            patch.object(client, "_http_request", return_value=response),
+            pytest.warns(DeprecationWarning, match="submit_live_proof"),
+        ):
+            client.submit_live_proof(
+                DOMAIN,
+                LiveProofRequest("live-1", "challenge", LocalKeyProvider.generate().signing_key(), "sig"),
+            )
 
 
 def test_onboarding_without_governance_domain_keeps_proof_but_is_not_ready():

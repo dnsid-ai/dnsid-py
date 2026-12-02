@@ -1883,7 +1883,7 @@ class AgentRegistration:
 
 @dataclass
 class LiveChallengeTranscript:
-    """Validated transcript encoded by a managed Live proof challenge."""
+    """Validated transcript encoded by a deprecated managed Live proof challenge."""
 
     protocol: str
     org_id: str
@@ -1896,13 +1896,17 @@ class LiveChallengeTranscript:
 
 @dataclass
 class LiveProvisioningResponse:
-    """Proof challenge returned when managed Live provisioning starts."""
+    """Assigned identity returned when managed Live provisioning starts.
+
+    ``challenge``, ``challenge_message`` and ``challenge_transcript`` are deprecated
+    compatibility metadata. No registration proof is required.
+    """
 
     request_id: str
     agent_id: str
     status: str
-    challenge: str
-    challenge_message: str
+    challenge: str = ""
+    challenge_message: str = ""
     domain: str = ""
     challenge_transcript: LiveChallengeTranscript | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
@@ -1910,7 +1914,7 @@ class LiveProvisioningResponse:
 
 @dataclass
 class LiveProofRequest:
-    """Signed proof submitted after managed Live registration."""
+    """Deprecated signed proof for managed Live registration (no longer required)."""
 
     request_id: str
     challenge: str
@@ -1920,7 +1924,7 @@ class LiveProofRequest:
 
 @dataclass
 class LiveProofResponse:
-    """Durable handoff status returned after managed Live proof."""
+    """Deprecated handoff status returned after managed Live proof."""
 
     request_id: str
     agent_id: str
@@ -1930,7 +1934,7 @@ class LiveProofResponse:
 
 @dataclass
 class LiveProofReissueRequest:
-    """Request for a replacement managed Live proof challenge.
+    """Deprecated request for a replacement managed Live proof challenge.
 
     The original public key is local validation context and is not sent to the
     registry.
@@ -1942,7 +1946,7 @@ class LiveProofReissueRequest:
 
 @dataclass
 class LiveProofReissueResponse:
-    """Replacement challenge returned for an expired managed Live proof."""
+    """Deprecated replacement challenge returned for an expired managed Live proof."""
 
     request_id: str
     agent_id: str
