@@ -79,9 +79,26 @@ class FoundryError(DNSidError):
 
 
 class UnsupportedRegistry(FoundryError):
-    """The selected registry lacks an operation; shared with Foundry workflows."""
+    """Non-transient failure carrying the selected api and operation_name."""
 
     category = "unsupported_registry"
+    transient = False
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        api: str = "",
+        operation_name: str = "",
+        operation: dict[str, Any] | None = None,
+        resumable: bool = False,
+        cause: BaseException | None = None,
+    ) -> None:
+        """Retain the unsupported operation and existing Foundry recovery facts."""
+        super().__init__(message, operation=operation, resumable=resumable, cause=cause)
+        self.api = api
+        self.operation_name = operation_name
+
 
 class NoActiveSigningKeyError(ArgumentError):
     """Provider state has no active signing key; not a key-access failure."""

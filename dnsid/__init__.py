@@ -195,6 +195,7 @@ from .models import (
     RevocationEvent,
     SignatureParams,
     SubmissionResult,
+    SubmissionSearch,
     TLSCertificate,
     TransportConfig,
     TrustedEntity,
@@ -307,6 +308,7 @@ __all__ = [
     "KeyRotationPersistenceHook",
     "ApplicationSigningPauseHook",
     "SubmissionResult",
+    "SubmissionSearch",
     # Application-layer option types
     "JWTOptions",
     "HttpRequest",

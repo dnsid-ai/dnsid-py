@@ -524,10 +524,10 @@ RegistryClient.wait_for_status(domain: str, *, timeout: float = 120.0, interval:
 
 Poll the registry until the agent reaches a settled or target state.
 
-Returns when the agent is published, failed, or terminal — or when
-*target_state* (a raw registry status string such as ``"VERIFIED"``) is
-reached.  Raises `VerificationError(LOG_ERROR)` on timeout or if a
-failed/terminal state is reached before *target_state*.
+Returns when the agent is READY/ACTIVE with DNS published, failed, or
+terminal, or when *target_state* (a raw registry status string such as
+``"VERIFIED"``) is reached. Raises `VerificationError(LOG_ERROR)`
+on timeout or if a failed/terminal state is reached before *target_state*.
 
 **Arguments:**
 
@@ -668,7 +668,7 @@ Async variant of `prepare_key_rotation` with the same validation and errors.
 ### `submit_prepared_event`
 
 ```python
-RegistryClient.submit_prepared_event(domain: str, entry_bytes: bytes, idempotency_key: str, *, reader: Any = None) -> SubmissionResult
+RegistryClient.submit_prepared_event(domain: str, entry_bytes: bytes, idempotency_key: str, *, search: SubmissionSearch | None = None) -> SubmissionResult
 ```
 
 Submit exact complete canonical entry bytes for append.
@@ -679,13 +679,17 @@ The bytes are sent unchanged as application/json. v1 retries use the
 same bytes and idempotency key. v2 sends no idempotency header, reads the
 registration first, and sends the bytes only when the server has not
 taken them. When a later entry has passed the saved bytes, v2 needs a
-proof-verifying C2SP ``reader`` bound to the saved stream; without one
-the result stays indeterminate. No write is retried automatically.
+``search`` of the saved stream's verified lifecycle history. Managed
+issuance and rotation build it from their configured log binding. Without
+one, or if the bytes are absent, the result stays indeterminate. A search
+failure is retained in the result's ``cause``. Keep signing paused and leave
+recovery to the application or operator; do not prepare another event.
+No write is retried automatically.
 
 ### `async_submit_prepared_event`
 
 ```python
-RegistryClient.async async_submit_prepared_event(domain: str, entry_bytes: bytes, idempotency_key: str, *, reader: Any = None) -> SubmissionResult
+RegistryClient.async async_submit_prepared_event(domain: str, entry_bytes: bytes, idempotency_key: str, *, search: SubmissionSearch | None = None) -> SubmissionResult
 ```
 
 Async variant of `submit_prepared_event` with the same validation and errors.
@@ -841,8 +845,8 @@ once first persisted. When *activated* is False, call
 ``IdentityManager.resume_key_rotation(registry_client, result)`` to retry
 the exact same bytes at the saved registry URL and API. v1 uses keyed
 replay; v2 reads registration state and, for advanced or replaced streams,
-searches verified lifecycle history with a supplied confirmation reader.
-A legacy saved record without registry_api is v1. Application signing
+searches verified lifecycle history through the configured log binding.
+Resume rejects records without the registry URL and API. Application signing
 remains paused until accepted submission, local activation/supersession,
 and durable state reconciliation all complete.
 
@@ -858,7 +862,22 @@ Typed result of RegistryClient.submit_prepared_event.
 Retain exact bytes and the local idempotency key. v1 recovers by keyed
 replay; v2 reads registration state before retrying and may require verified
 history of the saved stream. Never regenerate an unresolved entry.
+cause retains a search failure on an indeterminate result; it is diagnostic,
+not durable recovery data.
 
 **Attributes:**
 
 - `accepted` (`bool`): Return True when the registry reported the appended entry as accepted.
+
+## `SubmissionSearch`
+
+```python
+from dnsid import SubmissionSearch
+```
+
+*Value:* `Callable[[bytes], SubmissionResult | None]`
+
+Search the saved stream's verified history for exact bytes.
+
+Return accepted hash/index/reference facts, or None if absent. Read and
+verification failures raise; the v2 adapter retains them as indeterminate causes.

@@ -17,25 +17,34 @@ or fall back to v1. API selection does not change protocol verification or trust
 v2 supports registry-managed registration, issuance, operational-key rotation,
 and lifecycle calls. Foundry, client-signature publication, unregister, Live/proof,
 onboarding, and verification requests raise the shared `UnsupportedRegistry`
-error before network I/O. v2 has no OIDC issuer. v2 sends no `managed`; every v2
+error before network I/O. The error carries `api` and `operation_name` and is
+non-transient. v2 has no OIDC issuer. v2 sends no `managed`; every v2
 registration is registry-managed, as `publication_authority` reports.
 
 Save each registration's `id` (`stream_id`), publication URLs, `registry_url`, and
 `registry_api`. Injected clients and wrappers must report the resolved target
 through `registry_config`. Managed issuance and rotation save that target and
-reject a different URL or API on resume. Records without `registry_api` are v1.
-For pre-upgrade v1 recovery records that also lack a URL, the SDK uses the supplied
-v1 client; those records cannot establish which URL originally handled the write.
-New v2 recovery records must have both fields.
+reject missing or different URL/API bindings on resume, for both v1 and v2.
+Older records without either binding are not resumed automatically. Restore the
+known original bindings before recovery; do not infer them from the supplied client.
 
 v2 creation has no idempotency key. A lost answer remains unresolved; the SDK
 does not create again automatically. Preparation and submission retain a local
 journal key but send no `Idempotency-Key` header. Incomplete submissions use
 registration reads before any exact-byte retry; v2 `submit_prepared_event` does
-this read itself and takes the optional `reader` below. An advanced or replaced stream
-requires a `C2spTlogReader` bound to the saved reference and configured with trusted
-checkpoint and entity keys. Without verified inclusion, bytes remain unresolved
-and application signing stays paused. Rotation accepts append-before-publication
+this read itself and accepts an optional `search: SubmissionSearch`. The callable
+searches the saved stream\u0027s verified history for exact bytes and returns an accepted
+`SubmissionResult` or `None`. A search failure returns `indeterminate` with the
+exception in `cause`; that diagnostic is not recovery data. Managed v2 issuance
+requires `log_registry`, and rotation uses the manager\u0027s configured log registry.
+They build and pass the search on every submission, including recovery, using the
+saved log reference and the binding\u0027s checkpoint/entity trust. The SDK does not
+build this search from registry answers. Without verified inclusion, bytes remain unresolved
+and application signing stays paused. Only an application or operator decision,
+such as revocation and reissuance, can resolve that state. A registration read
+returning 404 rejects the submission with `error_code="not_found"`.
+Publication waiting requires `READY` (v1) or `ACTIVE` (v2), plus DNS publication.
+Rotation accepts append-before-publication
 and still verifies public evidence before local activation.
 
 The local integration check uses server `main` at `7984177`, contract 0.3.0. The server changes

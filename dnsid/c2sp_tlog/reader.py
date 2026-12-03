@@ -955,7 +955,9 @@ class C2spTlogReader(LogReader):
             raise
 
     @_verification_boundary
-    def confirm_submission(self, domain: str, data: bytes) -> SubmissionResult | None:
+    def confirm_submission(
+        self, domain: str, data: bytes, *, entity_key: JWK | None = None,
+    ) -> SubmissionResult | None:
         """Find exact saved bytes in this stream's freshly verified lifecycle history.
 
         Uses the reader's configured entity anchor, checkpoint trust, continuity,
@@ -963,7 +965,7 @@ class C2spTlogReader(LogReader):
         """
         import hashlib
 
-        history = self._load_complete_history(domain, require_fresh=True)
+        history = self._load_complete_history(domain, entity_key, require_fresh=True)
         for occurrence in history.current_stream_events:
             if occurrence.data == data:
                 event = occurrence.event

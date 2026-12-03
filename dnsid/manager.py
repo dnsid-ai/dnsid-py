@@ -87,6 +87,7 @@ from .models import (
     LogRef,
     PublishedRecord,
     SubmissionResult,
+    SubmissionSearch,
     TLSCertificate,
     TransportConfig,
     TrustedEntity,
@@ -718,8 +719,10 @@ class IdentityManager:
             raise ValidationError("registry publication authority changed while waiting")
         if registration.registry_status in {"REJECTED", "CANCELLED", "ERROR", "REVOKED", "RETIRED"}:
             raise ValidationError(f"registry publication failed: {registration.registry_status}")
-        if registration.dns_published is not True:
-            raise ValidationError("registry did not confirm DNS publication")
+        if registration.registry_status not in {"READY", "ACTIVE"} or (
+            registration.dns_published is not True
+        ):
+            raise ValidationError("registry did not confirm ready DNS publication")
 
         verified = self._verify_publication_evidence(domain)
         from .models import IDENTITY_RECORD_VERSION
@@ -800,9 +803,10 @@ class IdentityManager:
 
         domain = self._local_identity.domain
         lr = self._local_identity.log_ref
-        from .registry_client import _registry_target
+        from .registry_client import _registry_target, _submission_search
 
         management = _registry_target(registry_client)
+        search = _submission_search(registry_client, self._log_registry, lr, domain)
         self._validate_rotation_hooks(persist_rotation, set_application_signing_paused)
         self._validate_rotation_idempotency_key(idempotency_key)
 
@@ -914,6 +918,7 @@ class IdentityManager:
             set_application_signing_paused,
             key_provider,
             target,
+            search=search,
         )
 
     def resume_key_rotation(
@@ -927,7 +932,6 @@ class IdentityManager:
         previous_provider_reference: str = "",
         target_provider_reference: str = "",
         previous_key_provider: KeyProvider | None = None,
-        confirmation_reader: object | None = None,
     ) -> KeyRotationResult:
         """Resume an exact persisted managed key rotation safely.
 
@@ -942,9 +946,10 @@ class IdentityManager:
         with a new state. For
         cross-provider recovery, construct the manager with the reopened saved
         source provider and pass the reopened saved target provider. For v2,
-        reconciliation reads registration state before retrying. Supply a trusted
-        ``confirmation_reader`` bound to the saved stream if its head has advanced
-        or the name was replaced. Without exact-byte inclusion, signing stays paused.
+        reconciliation reads registration state before retrying. The configured
+        log_registry builds a verified-history search for the saved reference,
+        including when its head has advanced or the name was replaced. Without
+        exact-byte inclusion, signing stays paused.
         The saved registry URL and API must match before any request.
         If the manager already uses the target, supply the reopened saved source as
         ``previous_key_provider``. Newly created provider state is not recovery.
@@ -958,9 +963,9 @@ class IdentityManager:
         self._validate_rotation_hooks(persist_rotation, set_application_signing_paused)
         rotation = self._clone_rotation(result)
         self._validate_persisted_rotation(rotation)
-        from .registry_client import _registry_target
+        from .registry_client import _registry_target, _submission_search
 
-        _registry_target(registry_client, rotation.registry_url, rotation.registry_api)
+        _registry_target(registry_client, (rotation.registry_url, rotation.registry_api))
         previous, target = self._rotation_target(
             rotation,
             previous_key_provider,
@@ -1040,7 +1045,9 @@ class IdentityManager:
             previous,
             target,
             reconcile=True,
-            reader=confirmation_reader,
+            search=_submission_search(
+                registry_client, self._log_registry, rotation.log_reference, rotation.domain,
+            ),
         )
 
     def _submit_rotation(
@@ -1051,15 +1058,15 @@ class IdentityManager:
         set_application_signing_paused: ApplicationSigningPauseHook,
         previous: KeyProvider,
         target: KeyProvider,
-        *, reconcile: bool = False, reader: object | None = None,
+        *, reconcile: bool = False, search: SubmissionSearch | None = None,
     ) -> KeyRotationResult:
         from .exceptions import ManagedKeyRotationSubmissionError
 
         try:
-            # Pass reader only when given, so injected clients keep their v1 signature.
+            # v1 injected clients retain their existing submission signature.
             submission = registry_client.submit_prepared_event(
                 rotation.domain, rotation.entry_bytes, rotation.idempotency_key,
-                **({"reader": reader} if reader is not None else {}),
+                **({"search": search} if search is not None else {}),
             )
         except Exception as exc:
             from .exceptions import ValidationError, VerificationError

@@ -8,7 +8,8 @@ from __future__ import annotations
 import copy
 import datetime
 import functools
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass, field, fields, replace
 from typing import TYPE_CHECKING, Any, ClassVar, TypeVar, cast
 
 from ._utils import (
@@ -1889,7 +1890,7 @@ class AgentRegistration:
     # Immutable registration ID; v2 uses the lifecycle stream_id.
     # Last on purpose: the dataclass is public and positional callers exist.
     id: str = ""
-    registry_api: str = "v1"
+    registry_api: str = ""
 
 
 @dataclass
@@ -2048,6 +2049,8 @@ class SubmissionResult:
     Retain exact bytes and the local idempotency key. v1 recovers by keyed
     replay; v2 reads registration state before retrying and may require verified
     history of the saved stream. Never regenerate an unresolved entry.
+    cause retains a search failure on an indeterminate result; it is diagnostic,
+    not durable recovery data.
     """
 
     state: str
@@ -2059,13 +2062,31 @@ class SubmissionResult:
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
     status_code: int | None = None
+    cause: Exception | None = field(default=None, repr=False, compare=False)
 
     VALID_STATES = frozenset({"pending", "submitting", "indeterminate", "accepted", "rejected"})
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> SubmissionResult:
+        """Copy recovery facts without reconstructing the diagnostic exception."""
+        result = replace(self, **{
+            member.name: copy.deepcopy(getattr(self, member.name), memo)
+            for member in fields(self) if member.name != "cause"
+        })
+        memo[id(self)] = result
+        return result
 
     @property
     def accepted(self) -> bool:
         """Return True when the registry reported the appended entry as accepted."""
         return self.state == "accepted"
+
+
+SubmissionSearch = Callable[[bytes], SubmissionResult | None]
+"""Search the saved stream's verified history for exact bytes.
+
+Return accepted hash/index/reference facts, or None if absent. Read and
+verification failures raise; the v2 adapter retains them as indeterminate causes.
+"""
 
 
 @dataclass
@@ -2077,8 +2098,8 @@ class KeyRotationResult:
     ``IdentityManager.resume_key_rotation(registry_client, result)`` to retry
     the exact same bytes at the saved registry URL and API. v1 uses keyed
     replay; v2 reads registration state and, for advanced or replaced streams,
-    searches verified lifecycle history with a supplied confirmation reader.
-    A legacy saved record without registry_api is v1. Application signing
+    searches verified lifecycle history through the configured log binding.
+    Resume rejects records without the registry URL and API. Application signing
     remains paused until accepted submission, local activation/supersession,
     and durable state reconciliation all complete.
     """
@@ -2099,7 +2120,7 @@ class KeyRotationResult:
     previous_provider_reference: str = ""
     new_provider_reference: str = ""
     registry_url: str = ""
-    registry_api: str = "v1"
+    registry_api: str = ""
 
 
 # ---------------------------------------------------------------------------

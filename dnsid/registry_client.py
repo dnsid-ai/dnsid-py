@@ -36,8 +36,10 @@ from .models import (
     RegistryAgentStatus,
     RegistryConfig,
     SubmissionResult,
+    SubmissionSearch,
     TransportConfig,
 )
+from .registry import LogRegistry
 
 
 def _is_ready_for_publication(status: str) -> bool:
@@ -1167,10 +1169,10 @@ class RegistryClient(AbstractRegistryClient):
     ) -> RegistryAgentStatus:
         """Poll the registry until the agent reaches a settled or target state.
 
-        Returns when the agent is published, failed, or terminal — or when
-        *target_state* (a raw registry status string such as ``"VERIFIED"``) is
-        reached.  Raises :exc:`VerificationError(LOG_ERROR)` on timeout or if a
-        failed/terminal state is reached before *target_state*.
+        Returns when the agent is READY/ACTIVE with DNS published, failed, or
+        terminal, or when *target_state* (a raw registry status string such as
+        ``"VERIFIED"``) is reached. Raises :exc:`VerificationError(LOG_ERROR)`
+        on timeout or if a failed/terminal state is reached before *target_state*.
 
         Args:
             domain: Agent FQDN.
@@ -1193,7 +1195,9 @@ class RegistryClient(AbstractRegistryClient):
                 )
             if target_state and status.registry_status == target_state:
                 return status
-            if status.published or status.failed or status.terminal:
+            if (
+                status.published and status.registry_status in {"READY", "ACTIVE"}
+            ) or status.failed or status.terminal:
                 if target_state and not status.published:
                     raise VerificationError(
                         VerificationCode.LOG_ERROR,
@@ -1241,7 +1245,9 @@ class RegistryClient(AbstractRegistryClient):
                 )
             if target_state and status.registry_status == target_state:
                 return status
-            if status.published or status.failed or status.terminal:
+            if (
+                status.published and status.registry_status in {"READY", "ACTIVE"}
+            ) or status.failed or status.terminal:
                 if target_state and not status.published:
                     raise VerificationError(
                         VerificationCode.LOG_ERROR,
@@ -1528,7 +1534,7 @@ class RegistryClient(AbstractRegistryClient):
         entry_bytes: bytes,
         idempotency_key: str,
         *,
-        reader: Any = None,
+        search: SubmissionSearch | None = None,
     ) -> SubmissionResult:
         """Submit exact complete canonical entry bytes for append.
 
@@ -1538,11 +1544,15 @@ class RegistryClient(AbstractRegistryClient):
         same bytes and idempotency key. v2 sends no idempotency header, reads the
         registration first, and sends the bytes only when the server has not
         taken them. When a later entry has passed the saved bytes, v2 needs a
-        proof-verifying C2SP ``reader`` bound to the saved stream; without one
-        the result stays indeterminate. No write is retried automatically.
+        ``search`` of the saved stream's verified lifecycle history. Managed
+        issuance and rotation build it from their configured log binding. Without
+        one, or if the bytes are absent, the result stays indeterminate. A search
+        failure is retained in the result's ``cause``. Keep signing paused and leave
+        recovery to the application or operator; do not prepare another event.
+        No write is retried automatically.
         """
         return self._run_registry(
-            self._adapter.submit_steps(self, domain, entry_bytes, idempotency_key, reader),
+            self._adapter.submit_steps(self, domain, entry_bytes, idempotency_key, search),
         )
 
     async def async_submit_prepared_event(
@@ -1551,11 +1561,11 @@ class RegistryClient(AbstractRegistryClient):
         entry_bytes: bytes,
         idempotency_key: str,
         *,
-        reader: Any = None,
+        search: SubmissionSearch | None = None,
     ) -> SubmissionResult:
         """Async variant of :meth:`submit_prepared_event` with the same validation and errors."""
         return await self._async_run_registry(
-            self._adapter.submit_steps(self, domain, entry_bytes, idempotency_key, reader),
+            self._adapter.submit_steps(self, domain, entry_bytes, idempotency_key, search),
         )
 
     def _submit_prepared_event_steps(
@@ -1606,20 +1616,21 @@ class RegistryClient(AbstractRegistryClient):
                 action = self._adapter.recovery_action(registration, entry_bytes)
             except DNSidError:
                 action = "history"
-            if action == "history":
+            if isinstance(action, SubmissionResult):
+                result = action
+            elif action == "history":
                 result = replace(result, state="indeterminate")
         return result
 
-    def _confirm_submission(self, reader: Any, domain: str, data: bytes) -> SubmissionResult | None:
-        return cast(SubmissionResult | None, reader.confirm_submission(domain, data))
-
-    async def _async_confirm_submission(
-        self, reader: Any, domain: str, data: bytes,
+    def _search_submission(
+        self, search: SubmissionSearch, data: bytes,
     ) -> SubmissionResult | None:
-        return cast(
-            SubmissionResult | None,
-            await asyncio.to_thread(reader.confirm_submission, domain, data),
-        )
+        return search(data)
+
+    async def _async_search_submission(
+        self, search: SubmissionSearch, data: bytes,
+    ) -> SubmissionResult | None:
+        return await asyncio.to_thread(search, data)
 
     # ------------------------------------------------------------------
     # Private helpers
@@ -1718,7 +1729,9 @@ class RegistryClient(AbstractRegistryClient):
 # ------------------------------------------------------------------
 
 
-def _registry_target(client: Any, url: str | None = None, api: str = "v1") -> RegistryConfig:
+def _registry_target(
+    client: Any, saved: tuple[str, str] | None = None,
+) -> RegistryConfig:
     """Require an explicit target through wrappers and reject changed recovery targets."""
     from .exceptions import ArgumentError
 
@@ -1727,11 +1740,35 @@ def _registry_target(client: Any, url: str | None = None, api: str = "v1") -> Re
         config.api not in {"v1", "v2"}
     ):
         raise ArgumentError("registry client must report its resolved registry_config URL and API")
-    if url is not None and (
-        config.api != api or (url and config.registry_url != url) or (api == "v2" and not url)
-    ):
+    if saved is not None and saved != (config.registry_url, config.api):
         raise ArgumentError("saved registry URL or API differs from the recovery client")
     return config
+
+
+def _submission_search(
+    client: Any, log_registry: LogRegistry | None, reference: str, domain: str,
+    entity_key: JWK | None = None,
+) -> SubmissionSearch | None:
+    """Bind managed v2 recovery to the configured verified log, never registry answers."""
+    if _registry_target(client).api == "v1":
+        return None
+    from ._utils import normalize_fqdn
+    from .c2sp_tlog.reader import C2spTlogReader
+    from .exceptions import ArgumentError
+
+    if log_registry is None:
+        raise ArgumentError("managed v2 submission requires a configured log_registry")
+    domain = normalize_fqdn(domain, agent_fqdn=True)
+
+    def search(data: bytes) -> SubmissionResult | None:
+        reader = log_registry.new_reader(reference)
+        if not isinstance(reader, C2spTlogReader) or (
+            reader.parsed.lr != reference or reader.parsed.entry_index is not None
+        ):
+            raise ArgumentError("managed v2 search requires a reader bound to the saved stream")
+        return reader.confirm_submission(domain, data, entity_key=entity_key)
+
+    return search
 
 
 def _require_registry_operation(client: Any, operation: str) -> None:
@@ -2161,6 +2198,7 @@ def _registration_from_response(
         publication_authority=authority,
         registry_status=raw_status,
         registry_url=registry_url,
+        registry_api="v1",
         dns_published=dns_published,
         protocol_status=_protocol_status_from_response(data),
         publication_config=publication_config,

@@ -12,7 +12,14 @@ from ..c2sp_tlog.managed_issuance import (
     issuance_rejected,
 )
 from ..exceptions import RegistryRequestError
-from ..models import JWK, LogRef, PreparedRegistryEvent, RegistryConfig, SubmissionResult
+from ..models import (
+    JWK,
+    LogRef,
+    PreparedRegistryEvent,
+    RegistryConfig,
+    SubmissionResult,
+    SubmissionSearch,
+)
 from .errors import FoundryStateError
 from .store import FoundryStore, OperationKey
 
@@ -59,10 +66,15 @@ class IssuanceRegistry:
         domain: str,
         entry_bytes: bytes,
         idempotency_key: str,
+        *,
+        search: SubmissionSearch | None = None,
     ) -> SubmissionResult:
         self.store.request_error = None
         try:
-            result = self.registry.submit_prepared_event(domain, entry_bytes, idempotency_key)
+            result = self.registry.submit_prepared_event(
+                domain, entry_bytes, idempotency_key,
+                **({"search": search} if search is not None else {}),
+            )
         except RegistryRequestError as error:
             self.store.request_error = error
             raise

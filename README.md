@@ -169,8 +169,10 @@ cancel that answers 404 is done. Foundry and product-only operations raise
 Use the managed issuance/rotation coordinators to retain completed bytes and
 reconcile queued or indeterminate submissions. v2 sends no idempotency header,
 has no keyed creation replay, and cannot recover a lost creation answer by
-creating again automatically. A replaced or advanced stream may require a trusted
-`confirmation_reader` when resuming; unresolved rotation keeps signing paused.
+creating again automatically. For v2 issuance, supply `log_registry`; rotation uses
+`IdentityManagerDependencies.log_registry`. The SDK builds a `SubmissionSearch` of
+the saved stream for every submission and recovery call. Unresolved results keep
+signing paused; search failures remain available as `submission.cause`.
 See [COMPATIBILITY.md](COMPATIBILITY.md#registry-management-apis) for recovery
 rules and the real-server check.
 

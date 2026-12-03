@@ -170,6 +170,7 @@ def test_real_server_registration_issuance_rotation_and_lifecycle(tmp_path):
                         entity_public_key=entity,
                         key_provider=provider,
                         registry_client=registry,
+                        log_registry=logs,
                         store=store,
                         set_activation_blocked=lambda value: None,
                     )
@@ -235,7 +236,7 @@ def test_real_server_registration_issuance_rotation_and_lifecycle(tmp_path):
                     registration.domain,
                     original_bytes,
                     "rotation",
-                    reader=reader,
+                    search=lambda data: reader.confirm_submission(registration.domain, data),
                 )
                 assert recovered.accepted and recovered.entry_hash == rotation.entry_hash
                 manager.close()
@@ -251,7 +252,7 @@ def test_real_server_registration_issuance_rotation_and_lifecycle(tmp_path):
                     registration.domain,
                     original_bytes,
                     "rotation",
-                    reader=reader,
+                    search=lambda data: reader.confirm_submission(registration.domain, data),
                 ).accepted
                 with pytest.raises(RegistryRequestError) as conflict:
                     registry.retire_agent(registration.domain, registration.id)

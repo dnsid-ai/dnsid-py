@@ -98,6 +98,7 @@ def validate_operation(document: dict[str, Any], key: OperationKey | None = None
             raise ValueError("unsupported recovery phase")
         required = (
             "registryUrl",
+            "registryApi",
             "organizationId",
             "name",
             "governanceId",
@@ -110,6 +111,8 @@ def validate_operation(document: dict[str, Any], key: OperationKey | None = None
         for member in ("registryUrl", "organizationId", "governanceId"):
             if not isinstance(document[member], str) or not document[member].strip():
                 raise ValueError("invalid operation binding")
+        if document["registryApi"] not in {"v1", "v2"}:
+            raise ValueError("invalid registry API binding")
         validate_name(document["name"])
         if normalize_fqdn(document["governanceId"]) != document["governanceId"]:
             raise ValueError("governanceId must be normalized")
@@ -190,7 +193,9 @@ def validate_operation(document: dict[str, Any], key: OperationKey | None = None
 
             state = decode_issuance(document["issuance"], document["domain"])
             if state.idempotency_key != issuance_key(expected_request) or (
-                state.governance_id != document["governanceId"]
+                state.registry_url != document["registryUrl"]
+                or state.registry_api != document["registryApi"]
+                or state.governance_id != document["governanceId"]
                 or state.operational_public_key.thumbprint() != initial.thumbprint()
             ):
                 raise ValueError("issuance conflicts with creation bindings")

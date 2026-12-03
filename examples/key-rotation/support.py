@@ -6,7 +6,7 @@ import base64
 import json
 import os
 import tempfile
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 from dnsid import (
@@ -67,7 +67,9 @@ class Demo:
         if state.previous_public_key is None:
             raise RuntimeError("rotation is missing its previous public key")
         data["previous_public_key"] = state.previous_public_key.to_dict()
-        data["submission"] = asdict(state.submission) if state.submission is not None else None
+        data["submission"] = (
+            asdict(replace(state.submission, cause=None)) if state.submission is not None else None
+        )
         save(self.journal_path, data)
         self.rotation = state
         status = state.submission.state if state.submission else "prepared"

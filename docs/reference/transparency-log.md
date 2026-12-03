@@ -575,7 +575,7 @@ Verify an exact occurrence, its inclusion proof and lifecycle authority.
 ### `confirm_submission`
 
 ```python
-C2spTlogReader.confirm_submission(domain: str, data: bytes) -> SubmissionResult | None
+C2spTlogReader.confirm_submission(domain: str, data: bytes, *, entity_key: JWK | None = None) -> SubmissionResult | None
 ```
 
 Find exact saved bytes in this stream's freshly verified lifecycle history.
@@ -1012,7 +1012,7 @@ Return untrusted, partially signed bytes.
 ### `submit_prepared_event`
 
 ```python
-ManagedIssuanceRegistry.submit_prepared_event(domain: str, entry_bytes: bytes, idempotency_key: str) -> SubmissionResult
+ManagedIssuanceRegistry.submit_prepared_event(domain: str, entry_bytes: bytes, idempotency_key: str, *, search: SubmissionSearch | None = None) -> SubmissionResult
 ```
 
 Submit exactly the persisted bytes.
@@ -1376,13 +1376,14 @@ from dnsid.c2sp_tlog import begin_managed_issuance
 ```
 
 ```python
-begin_managed_issuance(*, domain: str, governance_id: str, log_reference: str, entity_public_key: JWK, key_provider: KeyProvider, registry_client: ManagedIssuanceRegistry, idempotency_key: str, store: ManagedIssuanceStore, set_activation_blocked: Callable[[bool], None]) -> ManagedIssuanceState
+begin_managed_issuance(*, domain: str, governance_id: str, log_reference: str, entity_public_key: JWK, key_provider: KeyProvider, registry_client: ManagedIssuanceRegistry, idempotency_key: str, store: ManagedIssuanceStore, set_activation_blocked: Callable[[bool], None], log_registry: LogRegistry | None = None) -> ManagedIssuanceState
 ```
 
 Persist intent, validate preparation, countersign, persist, and submit.
 
 The caller holds exclusive storage ownership across the entire invocation.
 An existing operation must be resumed, never prepared under a new key.
+v2 requires log_registry to build a verified search of the saved stream.
 
 ## `c2sp_envelope_to_event`
 
@@ -1953,7 +1954,7 @@ from dnsid.c2sp_tlog import resume_managed_issuance
 ```
 
 ```python
-resume_managed_issuance(*, domain: str, log_reference: str, entity_public_key: JWK, key_provider: KeyProvider, registry_client: ManagedIssuanceRegistry, store: ManagedIssuanceStore, set_activation_blocked: Callable[[bool], None], confirmation_reader: object | None = None) -> ManagedIssuanceState
+resume_managed_issuance(*, domain: str, log_reference: str, entity_public_key: JWK, key_provider: KeyProvider, registry_client: ManagedIssuanceRegistry, store: ManagedIssuanceStore, set_activation_blocked: Callable[[bool], None], log_registry: LogRegistry | None = None) -> ManagedIssuanceState
 ```
 
 Resume authoritative state, without re-signing fixed bytes.
@@ -1961,8 +1962,8 @@ Resume authoritative state, without re-signing fixed bytes.
 Completed historical bytes can be recovered without the initial private key.
 The caller separately validates the current application signing binding.
 Resume rejects a different registry URL or API before any request. v2 reads
-registration state before retrying; advanced or replaced streams need a trusted
-C2SP confirmation_reader bound to the saved stream. Unresolved bytes stay blocked.
+registration state before retrying. log_registry builds the verified search
+for the saved stream on every v2 submission. Unresolved bytes stay blocked.
 
 ## `sign_prepared_event`
 

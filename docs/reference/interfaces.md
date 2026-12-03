@@ -802,10 +802,10 @@ against the identity's verified log reference before adding any signature.
 ### `submit_prepared_event`
 
 ```python
-AbstractRegistryClient.submit_prepared_event(domain: str, entry_bytes: bytes, idempotency_key: str) -> SubmissionResult
+AbstractRegistryClient.submit_prepared_event(domain: str, entry_bytes: bytes, idempotency_key: str, *, search: SubmissionSearch | None = None) -> SubmissionResult
 ```
 
-Submit exact prepared-event bytes under a durable idempotency key.
+Submit exact bytes; v2 uses search for verified saved-stream history.
 
 ## `retry_transient`
 

@@ -366,6 +366,7 @@ PAGES: list[dict] = [
             "KeyRotationPreparationRequest",
             "KeyRotationResult",
             "SubmissionResult",
+            "SubmissionSearch",
         ],
     },
     {

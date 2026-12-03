@@ -23,6 +23,7 @@ from .models import (
     RegistryAgentStatus,
     RegistryConfig,
     SubmissionResult,
+    SubmissionSearch,
     TLSCertificate,
     TXTRecord,
     VerifiedCutoffHistory,
@@ -761,5 +762,7 @@ class AbstractRegistryClient(ABC):
         domain: str,
         entry_bytes: bytes,
         idempotency_key: str,
+        *,
+        search: SubmissionSearch | None = None,
     ) -> SubmissionResult:
-        """Submit exact prepared-event bytes under a durable idempotency key."""
+        """Submit exact bytes; v2 uses search for verified saved-stream history."""

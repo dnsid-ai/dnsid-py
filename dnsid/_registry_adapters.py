@@ -16,6 +16,7 @@ from .models import (
     LifecycleResult,
     LogRef,
     SubmissionResult,
+    SubmissionSearch,
 )
 
 if TYPE_CHECKING:
@@ -56,7 +57,7 @@ class V1Adapter:
         domain: str,
         data: bytes,
         key: str,
-        reader: Any,
+        search: SubmissionSearch | None,
     ) -> Generator[_RegistryCall, Any, SubmissionResult]:
         steps = client._submit_prepared_event_steps(domain, data, key)
         return cast(SubmissionResult, (yield from steps))
@@ -224,7 +225,7 @@ class V2Adapter(V1Adapter):
         domain: str,
         data: bytes,
         key: str,
-        reader: Any,
+        search: SubmissionSearch | None,
     ) -> Generator[_RegistryCall, Any, SubmissionResult]:
         from .registry_client import _RegistryCall
 
@@ -238,17 +239,25 @@ class V2Adapter(V1Adapter):
                 SubmissionResult,
                 (yield from client._submit_prepared_event_steps(domain, data, key)),
             )
-        if reader is not None:
-            from .c2sp_tlog.reader import C2spTlogReader
-
-            if not isinstance(reader, C2spTlogReader) or (
-                reader.parsed.lr != json.loads(data)["lr"] or reader.parsed.entry_index is not None
-            ):
-                raise ArgumentError("recovery reader must verify the saved lifecycle stream")
-            result = yield _RegistryCall("_confirm_submission", reader, domain, data)
-            if result is not None:
-                return cast(SubmissionResult, result)
-        return SubmissionResult(state="indeterminate", entry_hash=hashlib.sha256(data).hexdigest())
+        digest = hashlib.sha256(data).hexdigest()
+        if search is not None:
+            try:
+                result = yield _RegistryCall("_search_submission", search, data)
+                if result is not None:
+                    if not isinstance(result, SubmissionResult) or (
+                        not result.accepted or result.entry_hash != digest
+                        or type(result.index) is not int or result.index < 0
+                        or str(result.log_ref) != f"{json.loads(data)['lr']}@{result.index}"
+                    ):
+                        raise ValidationError("history search returned invalid acceptance facts")
+                    return result
+            except Exception as cause:
+                return SubmissionResult(
+                    state="indeterminate", entry_hash=digest, cause=cause,
+                    error_code=getattr(cause, "error_code", ""),
+                    status_code=getattr(cause, "status_code", None),
+                )
+        return SubmissionResult(state="indeterminate", entry_hash=digest)
 
     def require_supported(self, operation: str) -> None:
         if operation not in {
@@ -262,7 +271,9 @@ class V2Adapter(V1Adapter):
             "retire_agent",
             "cancel_agent",
         }:
-            raise UnsupportedRegistry(f"registry v2 does not support {operation}")
+            raise UnsupportedRegistry(
+                f"registry v2 does not support {operation}", api=self.api, operation_name=operation,
+            )
 
     def route(self, operation: str, domain: str = "") -> str:
         suffix = {
@@ -461,7 +472,7 @@ class V2Adapter(V1Adapter):
         digest = hashlib.sha256(entry_bytes).hexdigest()
         if registration is None:
             # Only a registration with nothing submitted is deleted, by a cancel.
-            return SubmissionResult(state="rejected", entry_hash=digest, error_code="cancelled")
+            return SubmissionResult(state="rejected", entry_hash=digest, error_code="not_found")
         if registration.id != parse_c2sp_tlog_lr(entry["lr"]).stream_id:
             return "history"
         raw = registration.raw
