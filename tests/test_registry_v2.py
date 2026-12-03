@@ -1,4 +1,4 @@
-"""Open server 0.4.0 routes, outcomes, and instance-safe recovery."""
+"""Open server 0.3.0 routes, outcomes, and instance-safe recovery."""
 
 import asyncio
 import hashlib
@@ -106,7 +106,6 @@ def test_creation_and_mapping():
         {"tier": "live"},
         {"environment": "production"},
         {"metadata": {"x": 1}},
-        {"managed": False},
         {"idempotency_key": "create"},
     ],
 )
@@ -218,7 +217,7 @@ def test_reconcile_reads_before_any_identical_byte_retry(document, expected, wri
         return httpx.Response(202, json={"state": "queued", "entry_hash": HASH})
 
     with client(handle) as registry:
-        result = registry.reconcile_prepared_event(DOMAIN, ENTRY, "local-key")
+        result = registry.submit_prepared_event(DOMAIN, ENTRY, "local-key")
         assert result.state == expected
         assert requests[0].method == "GET"
         assert sum(r.method == "POST" for r in requests) == writes

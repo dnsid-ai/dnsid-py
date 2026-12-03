@@ -8,7 +8,7 @@ and platform support for the `dnsid` Python SDK.
 | API selection | Prefix | Supported contract |
 |---|---|---|
 | `v1` (default) | `/api/v1` | Identity Digital API, including `dnsid local` |
-| `v2` | `/v2` | Open DNSid Server `0.4.0` (`info.version`) |
+| `v2` | `/v2` | Open DNSid Server `0.3.0` (`info.version`) |
 
 Select `RegistryClient(url, api="v2")` or set `DNSID_REGISTRY_API=v2` and
 `DNSID_REGISTRY_URL`. v2 requires an explicit URL. The SDK does not probe routes
@@ -17,8 +17,8 @@ or fall back to v1. API selection does not change protocol verification or trust
 v2 supports registry-managed registration, issuance, operational-key rotation,
 and lifecycle calls. Foundry, client-signature publication, unregister, Live/proof,
 onboarding, and verification requests raise the shared `UnsupportedRegistry`
-error before network I/O. v2 has no OIDC issuer. `AgentRegistrationInput.managed` now defaults to `None`
-(absent); v1 sends the same request as before, and v2 rejects explicit `False`.
+error before network I/O. v2 has no OIDC issuer. v2 sends no `managed`; every v2
+registration is registry-managed, as `publication_authority` reports.
 
 Save each registration's `id` (`stream_id`), publication URLs, `registry_url`, and
 `registry_api`. Injected clients and wrappers must report the resolved target
@@ -31,13 +31,15 @@ New v2 recovery records must have both fields.
 v2 creation has no idempotency key. A lost answer remains unresolved; the SDK
 does not create again automatically. Preparation and submission retain a local
 journal key but send no `Idempotency-Key` header. Incomplete submissions use
-registration reads before any exact-byte retry. An advanced or replaced stream
+registration reads before any exact-byte retry; v2 `submit_prepared_event` does
+this read itself and takes the optional `reader` below. An advanced or replaced stream
 requires a `C2spTlogReader` bound to the saved reference and configured with trusted
 checkpoint and entity keys. Without verified inclusion, bytes remain unresolved
 and application signing stays paused. Rotation accepts append-before-publication
 and still verifies public evidence before local activation.
 
-The local integration check uses server PR #247 at `ef58e02`, contract 0.4.0:
+The local integration check uses server `main` at `e40d406`, contract 0.3.0. The server changes
+`info.version` with every contract change from 0.3.0 on.
 
 ```sh
 make -C ~/server build

@@ -219,7 +219,7 @@ class RegistryConfig:
     Attributes:
         registry_url: Base URL without an API prefix. Omission permits the
             loopback default for v1; v2 requires an explicit URL.
-        api: Management API, ``v1`` (default) or ``v2`` (server contract 0.4.0).
+        api: Management API, ``v1`` (default) or ``v2`` (server contract 0.3.0).
             Empty preserves absence during configuration merging.
     """
 
@@ -1839,7 +1839,7 @@ class AgentRegistrationInput:
     public_key_jwk: JWK | None = None
     environment: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)
-    managed: bool | None = None
+    managed: bool = False
     capabilities_url: str = ""
     name: str = ""
     zone_id: str = ""

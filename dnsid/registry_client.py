@@ -78,7 +78,7 @@ class RegistryClient(AbstractRegistryClient):
 
     Select ``api="v1"`` (default) for the Identity Digital API under ``/api/v1``.
     Select ``api="v2"`` with an explicit base URL for the open DNSid Server,
-    contract 0.4.0, under ``/v2``. There is no route probing or fallback.
+    contract 0.3.0, under ``/v2``. There is no route probing or fallback.
     v2 supports managed registration, issuance, rotation, and instance-safe
     lifecycle calls; product-only operations raise ``UnsupportedRegistry``.
 
@@ -132,7 +132,7 @@ class RegistryClient(AbstractRegistryClient):
                 registry from ``dnsid local up``). Hosted use requires an explicit
                 URL; see :func:`dnsid.registry_client_from_environment`.
                 A trailing slash is stripped.
-            api: Management API: ``v1`` (default) or ``v2`` (contract 0.4.0).
+            api: Management API: ``v1`` (default) or ``v2`` (contract 0.3.0).
                 v2 requires an explicit base URL; there is no route probing or fallback.
             transport_config: Effective DNS/TLS settings for SDK-managed requests.
             api_key: Owner session or organization API-key credential sent as
@@ -1518,20 +1518,22 @@ class RegistryClient(AbstractRegistryClient):
         domain: str,
         entry_bytes: bytes,
         idempotency_key: str,
+        *,
+        reader: Any = None,
     ) -> SubmissionResult:
         """Submit exact complete canonical entry bytes for append.
 
         ``POST /api/v1/agent/{domain}/tlog/events``
 
         The bytes are sent unchanged as application/json. v1 retries use the
-        same bytes and idempotency key. v2 sends no idempotency header and maps
-        queued to submitting and logged to accepted, checking the exact byte
-        hash. After an incomplete or lost answer, call
-        :meth:`reconcile_prepared_event` before any retry. No write is retried
-        automatically.
+        same bytes and idempotency key. v2 sends no idempotency header, reads the
+        registration first, and sends the bytes only when the server has not
+        taken them. When a later entry has passed the saved bytes, v2 needs a
+        proof-verifying C2SP ``reader`` bound to the saved stream; without one
+        the result stays indeterminate. No write is retried automatically.
         """
         return self._run_registry(
-            self._submit_prepared_event_steps(domain, entry_bytes, idempotency_key),
+            self._adapter.submit_steps(self, domain, entry_bytes, idempotency_key, reader),
         )
 
     async def async_submit_prepared_event(
@@ -1539,10 +1541,12 @@ class RegistryClient(AbstractRegistryClient):
         domain: str,
         entry_bytes: bytes,
         idempotency_key: str,
+        *,
+        reader: Any = None,
     ) -> SubmissionResult:
         """Async variant of :meth:`submit_prepared_event` with the same validation and errors."""
         return await self._async_run_registry(
-            self._submit_prepared_event_steps(domain, entry_bytes, idempotency_key),
+            self._adapter.submit_steps(self, domain, entry_bytes, idempotency_key, reader),
         )
 
     def _submit_prepared_event_steps(
@@ -1596,29 +1600,6 @@ class RegistryClient(AbstractRegistryClient):
             if action == "history":
                 result = replace(result, state="indeterminate")
         return result
-
-    def reconcile_prepared_event(
-        self, domain: str, entry_bytes: bytes, idempotency_key: str, *,
-        reader: Any = None,
-    ) -> SubmissionResult:
-        """Recover saved bytes using the selected API's submission rules.
-
-        v1 replays the exact bytes and key. v2 reads the registration first;
-        advanced or replaced streams require a proof-verifying C2SP reader
-        bound to the saved reference. Missing history leaves the result
-        indeterminate and never causes a new preparation.
-        """
-        return self._run_registry(
-            self._adapter.reconcile_steps(self, domain, entry_bytes, idempotency_key, reader),
-        )
-
-    async def async_reconcile_prepared_event(
-        self, domain: str, entry_bytes: bytes, idempotency_key: str, *, reader: Any = None,
-    ) -> SubmissionResult:
-        """Async variant of :meth:`reconcile_prepared_event`."""
-        return await self._async_run_registry(
-            self._adapter.reconcile_steps(self, domain, entry_bytes, idempotency_key, reader),
-        )
 
     def _confirm_submission(self, reader: Any, domain: str, data: bytes) -> SubmissionResult | None:
         return cast(SubmissionResult | None, reader.confirm_submission(domain, data))
@@ -1750,20 +1731,6 @@ def _require_registry_operation(client: Any, operation: str) -> None:
     target = _registry_target(client)
     adapter = V2Adapter() if target.api == "v2" else V1Adapter()
     adapter.require_supported(operation)
-
-
-def _reconcile_prepared_event(
-    client: Any, domain: str, data: bytes, key: str, reader: Any = None,
-) -> SubmissionResult:
-    """Use the common reconciliation operation, preserving legacy v1 client injection."""
-    reconcile = getattr(client, "reconcile_prepared_event", None)
-    if callable(reconcile):
-        return cast(SubmissionResult, reconcile(domain, data, key, reader=reader))
-    if _registry_target(client).api != "v1":
-        from .exceptions import UnsupportedRegistry
-
-        raise UnsupportedRegistry("v2 client does not support submission reconciliation")
-    return cast(SubmissionResult, client.submit_prepared_event(domain, data, key))
 
 
 def _creation_facts(resp: Any) -> dict[str, Any] | None:

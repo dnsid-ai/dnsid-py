@@ -103,7 +103,7 @@ Operator-side client for managing the local agent's own registration.
 
 Select ``api="v1"`` (default) for the Identity Digital API under ``/api/v1``.
 Select ``api="v2"`` with an explicit base URL for the open DNSid Server,
-contract 0.4.0, under ``/v2``. There is no route probing or fallback.
+contract 0.3.0, under ``/v2``. There is no route probing or fallback.
 v2 supports managed registration, issuance, rotation, and instance-safe
 lifecycle calls; product-only operations raise ``UnsupportedRegistry``.
 
@@ -163,7 +163,7 @@ Initialize the client with a registry base URL and optional credential.
 **Arguments:**
 
 - `base_url` (`str | None`): HTTPS registry base URL, or HTTP loopback URL for the local registry; defaults to ``DEFAULT_REGISTRY_URL`` (the local registry from ``dnsid local up``). Hosted use requires an explicit URL; see `dnsid.registry_client_from_environment`. A trailing slash is stripped. — default `None`
-- `api` (`str`): Management API: ``v1`` (default) or ``v2`` (contract 0.4.0). v2 requires an explicit base URL; there is no route probing or fallback. — default `''`
+- `api` (`str`): Management API: ``v1`` (default) or ``v2`` (contract 0.3.0). v2 requires an explicit base URL; there is no route probing or fallback. — default `''`
 - `transport_config` (`TransportConfig | None`): Effective DNS/TLS settings for SDK-managed requests. — default `None`
 - `api_key` (`str | None`): Owner session or organization API-key credential sent as an ``Authorization: Bearer`` header. Whitespace-only values are treated as absent; without one hosted clients can only read legacy status. The loopback registry does not require a credential. Constructors never read the environment themselves. — default `None`
 
@@ -667,7 +667,7 @@ Async variant of `prepare_key_rotation` with the same validation and errors.
 ### `submit_prepared_event`
 
 ```python
-RegistryClient.submit_prepared_event(domain: str, entry_bytes: bytes, idempotency_key: str) -> SubmissionResult
+RegistryClient.submit_prepared_event(domain: str, entry_bytes: bytes, idempotency_key: str, *, reader: Any = None) -> SubmissionResult
 ```
 
 Submit exact complete canonical entry bytes for append.
@@ -675,40 +675,19 @@ Submit exact complete canonical entry bytes for append.
 ``POST /api/v1/agent/{domain}/tlog/events``
 
 The bytes are sent unchanged as application/json. v1 retries use the
-same bytes and idempotency key. v2 sends no idempotency header and maps
-queued to submitting and logged to accepted, checking the exact byte
-hash. After an incomplete or lost answer, call
-`reconcile_prepared_event` before any retry. No write is retried
-automatically.
+same bytes and idempotency key. v2 sends no idempotency header, reads the
+registration first, and sends the bytes only when the server has not
+taken them. When a later entry has passed the saved bytes, v2 needs a
+proof-verifying C2SP ``reader`` bound to the saved stream; without one
+the result stays indeterminate. No write is retried automatically.
 
 ### `async_submit_prepared_event`
 
 ```python
-RegistryClient.async async_submit_prepared_event(domain: str, entry_bytes: bytes, idempotency_key: str) -> SubmissionResult
+RegistryClient.async async_submit_prepared_event(domain: str, entry_bytes: bytes, idempotency_key: str, *, reader: Any = None) -> SubmissionResult
 ```
 
 Async variant of `submit_prepared_event` with the same validation and errors.
-
-### `reconcile_prepared_event`
-
-```python
-RegistryClient.reconcile_prepared_event(domain: str, entry_bytes: bytes, idempotency_key: str, *, reader: Any = None) -> SubmissionResult
-```
-
-Recover saved bytes using the selected API's submission rules.
-
-v1 replays the exact bytes and key. v2 reads the registration first;
-advanced or replaced streams require a proof-verifying C2SP reader
-bound to the saved reference. Missing history leaves the result
-indeterminate and never causes a new preparation.
-
-### `async_reconcile_prepared_event`
-
-```python
-RegistryClient.async async_reconcile_prepared_event(domain: str, entry_bytes: bytes, idempotency_key: str, *, reader: Any = None) -> SubmissionResult
-```
-
-Async variant of `reconcile_prepared_event`.
 
 ## `AgentRegistrationInput`
 

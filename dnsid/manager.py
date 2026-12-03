@@ -1054,16 +1054,12 @@ class IdentityManager:
         *, reconcile: bool = False, reader: object | None = None,
     ) -> KeyRotationResult:
         from .exceptions import ManagedKeyRotationSubmissionError
-        from .registry_client import _reconcile_prepared_event
 
         try:
-            submission = (
-                _reconcile_prepared_event(
-                    registry_client, rotation.domain, rotation.entry_bytes,
-                    rotation.idempotency_key, reader,
-                ) if reconcile else registry_client.submit_prepared_event(
-                    rotation.domain, rotation.entry_bytes, rotation.idempotency_key,
-                )
+            # Pass reader only when given, so injected clients keep their v1 signature.
+            submission = registry_client.submit_prepared_event(
+                rotation.domain, rotation.entry_bytes, rotation.idempotency_key,
+                **({"reader": reader} if reader is not None else {}),
             )
         except Exception as exc:
             from .exceptions import ValidationError, VerificationError

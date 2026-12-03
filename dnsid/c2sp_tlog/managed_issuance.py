@@ -350,20 +350,16 @@ def _submit(
     state: ManagedIssuanceState, registry: ManagedIssuanceRegistry, store: ManagedIssuanceStore,
     *, reconcile: bool = False, reader: object | None = None,
 ) -> ManagedIssuanceState:
-    from ..registry_client import _reconcile_prepared_event
-
     # Persist uncertainty before the request can reach the registry.
     state = _persist(store, replace(state, submission=SubmissionResult(
         state="pending", entry_hash=state.entry_hash,
     )))
     try:
         remaining_seconds()
-        result = (
-            _reconcile_prepared_event(
-                registry, state.domain, state.entry_bytes, state.idempotency_key, reader,
-            ) if reconcile else registry.submit_prepared_event(
-                state.domain, state.entry_bytes, state.idempotency_key,
-            )
+        # Pass reader only when given, so injected clients keep their v1 signature.
+        result = registry.submit_prepared_event(
+            state.domain, state.entry_bytes, state.idempotency_key,
+            **({"reader": reader} if reader is not None else {}),
         )
         remaining_seconds()
     except Exception as cause:

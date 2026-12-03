@@ -50,7 +50,7 @@ class V1Adapter:
     def lifecycle_failure_steps(self, client: Any, domain: str, agent_id: str, error: Any) -> Any:
         return iter(())
 
-    def reconcile_steps(
+    def submit_steps(
         self,
         client: Any,
         domain: str,
@@ -58,12 +58,8 @@ class V1Adapter:
         key: str,
         reader: Any,
     ) -> Generator[_RegistryCall, Any, SubmissionResult]:
-        from .registry_client import _RegistryCall
-
-        return cast(
-            SubmissionResult,
-            (yield _RegistryCall("submit_prepared_event", domain, data, key)),
-        )
+        steps = client._submit_prepared_event_steps(domain, data, key)
+        return cast(SubmissionResult, (yield from steps))
 
     def require_supported(self, operation: str) -> None:
         pass
@@ -186,7 +182,7 @@ class V1Adapter:
 
 
 class V2Adapter(V1Adapter):
-    """Open DNSid Server management API, contract 0.4.0."""
+    """Open DNSid Server management API, contract 0.3.0."""
 
     api = "v2"
     prefix = "/v2"
@@ -222,7 +218,7 @@ class V2Adapter(V1Adapter):
             error.registration_response = registration.raw
             error.registration_replaced = registration.id != agent_id
 
-    def reconcile_steps(
+    def submit_steps(
         self,
         client: Any,
         domain: str,
@@ -232,6 +228,7 @@ class V2Adapter(V1Adapter):
     ) -> Generator[_RegistryCall, Any, SubmissionResult]:
         from .registry_client import _RegistryCall
 
+        # Read before sending, even the first time: a crash can lose an applied answer.
         registration = yield _RegistryCall("get_registration", domain)
         action = self.recovery_action(registration, data)
         if isinstance(action, SubmissionResult):
@@ -239,7 +236,7 @@ class V2Adapter(V1Adapter):
         if action == "resubmit":
             return cast(
                 SubmissionResult,
-                (yield _RegistryCall("submit_prepared_event", domain, data, key)),
+                (yield from client._submit_prepared_event_steps(domain, data, key)),
             )
         if reader is not None:
             from .c2sp_tlog.reader import C2spTlogReader
@@ -290,11 +287,8 @@ class V2Adapter(V1Adapter):
                     input.metadata,
                 )
             )
-            or input.managed is False
         ):
-            raise ArgumentError(
-                "v2 does not accept registration selectors, metadata, or managed=false"
-            )
+            raise ArgumentError("v2 does not accept registration selectors or metadata")
         if key is not None or input.idempotency_key:
             raise ArgumentError("v2 creation has no idempotency key; a lost response is unresolved")
         if input.public_key_jwk is None:
