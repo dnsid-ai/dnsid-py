@@ -1740,8 +1740,15 @@ def _registry_target(
         config.api not in {"v1", "v2"}
     ):
         raise ArgumentError("registry client must report its resolved registry_config URL and API")
-    if saved is not None and saved != (config.registry_url, config.api):
-        raise ArgumentError("saved registry URL or API differs from the recovery client")
+    if saved is not None:
+        url, api = saved
+        # Legacy v1 records may lack both target fields; v2 must never inherit a URL.
+        if api == "":
+            api = "v1"
+        if api == "v1" and url == "":
+            url = config.registry_url
+        if (url, api) != (config.registry_url, config.api):
+            raise ArgumentError("saved registry URL or API differs from the recovery client")
     return config
 
 

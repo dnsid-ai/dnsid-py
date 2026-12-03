@@ -179,7 +179,9 @@ def resume_managed_issuance(
 
     Completed historical bytes can be recovered without the initial private key.
     The caller separately validates the current application signing binding.
-    Resume rejects a different registry URL or API before any request. v2 reads
+    Resume rejects a different registry URL or API before any request. Missing
+    API bindings mean v1; v1 records may inherit a missing URL from the supplied
+    v1 client. v2 reads
     registration state before retrying. log_registry builds the verified search
     for the saved stream on every v2 submission. Unresolved bytes stay blocked.
     """
@@ -191,7 +193,11 @@ def resume_managed_issuance(
     _validate(state, entity_public_key, log_reference)
     from ..registry_client import _registry_target, _submission_search
 
-    _registry_target(registry_client, (state.registry_url, state.registry_api))
+    target = _registry_target(registry_client, (state.registry_url, state.registry_api))
+    if (state.registry_url, state.registry_api) != (target.registry_url, target.api):
+        state = _persist(store, replace(
+            state, registry_url=target.registry_url, registry_api=target.api,
+        ))
     if state.complete:
         if state.activation_blocked:
             return complete_managed_issuance(domain, store, set_activation_blocked)
@@ -260,9 +266,9 @@ def _validate(state: ManagedIssuanceState, entity: JWK, reference: str) -> None:
     from ..exceptions import ValidationError
     from ..registry_client import _validate_tlog_idempotency_key
 
-    if not isinstance(state.registry_url, str) or not state.registry_url.strip() or (
-        state.registry_api not in ("v1", "v2")
-    ):
+    if not isinstance(state.registry_url, str) or state.registry_api not in ("", "v1", "v2") or (
+        state.registry_url != "" and not state.registry_url.strip()
+    ) or (state.registry_api == "v2" and state.registry_url == ""):
         raise ArgumentError("saved registry URL or API is missing or invalid")
     _validate_tlog_idempotency_key(state.idempotency_key)
     if normalize_fqdn(state.domain, agent_fqdn=True) != state.domain or (

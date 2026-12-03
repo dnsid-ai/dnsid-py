@@ -846,8 +846,9 @@ once first persisted. When *activated* is False, call
 the exact same bytes at the saved registry URL and API. v1 uses keyed
 replay; v2 reads registration state and, for advanced or replaced streams,
 searches verified lifecycle history through the configured log binding.
-Resume rejects records without the registry URL and API. Application signing
-remains paused until accepted submission, local activation/supersession,
+Missing API bindings mean v1. A v1 record may inherit a missing registry URL
+from the supplied v1 client. Saved URLs and APIs must still match.
+Application signing remains paused until accepted submission, local activation/supersession,
 and durable state reconciliation all complete.
 
 ## `SubmissionResult`

@@ -370,7 +370,9 @@ reconciliation reads registration state before retrying. The configured
 log_registry builds a verified-history search for the saved reference,
 including when its head has advanced or the name was replaced. Without
 exact-byte inclusion, signing stays paused.
-The saved registry URL and API must match before any request.
+Saved registry bindings must match before any request. Records without
+an API binding are v1. A v1 record without a URL uses the supplied v1
+client's URL. A saved URL is never replaced by this fallback.
 If the manager already uses the target, supply the reopened saved source as
 ``previous_key_provider``. Newly created provider state is not recovery.
 

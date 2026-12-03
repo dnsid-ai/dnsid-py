@@ -110,7 +110,7 @@ class IssuanceStore:
         raw = self.operation.get("issuance")
         if raw is None:
             return None
-        return decode_issuance(raw, domain)
+        return decode_issuance(raw, domain, registry_url=self.operation["registryUrl"])
 
     def persist_managed_issuance(self, state: ManagedIssuanceState) -> None:
         raw = dict(self.operation.get("issuance", {}))
@@ -171,10 +171,14 @@ class IssuanceStore:
         self.store.save(self.key, self.operation)
 
 
-def decode_issuance(raw: dict[str, Any], domain: str) -> ManagedIssuanceState:
-    """Decode portable state without trusting its bindings or signatures."""
+def decode_issuance(
+    raw: dict[str, Any], domain: str, *, registry_url: str,
+) -> ManagedIssuanceState:
+    """Decode state, inheriting legacy v1 target fields from the parent operation."""
     try:
         values = {name: raw[member] for name, member in _FIELDS.items() if member in raw}
+        values.setdefault("registry_api", "v1")
+        values.setdefault("registry_url", registry_url)
         for name in ("entity_public_key", "operational_public_key"):
             values[name] = JWK.from_dict(values[name])
         for name in ("entry_bytes", "prepared_entry_bytes"):

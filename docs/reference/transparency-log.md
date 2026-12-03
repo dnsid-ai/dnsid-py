@@ -1961,7 +1961,9 @@ Resume authoritative state, without re-signing fixed bytes.
 
 Completed historical bytes can be recovered without the initial private key.
 The caller separately validates the current application signing binding.
-Resume rejects a different registry URL or API before any request. v2 reads
+Resume rejects a different registry URL or API before any request. Missing
+API bindings mean v1; v1 records may inherit a missing URL from the supplied
+v1 client. v2 reads
 registration state before retrying. log_registry builds the verified search
 for the saved stream on every v2 submission. Unresolved bytes stay blocked.
 

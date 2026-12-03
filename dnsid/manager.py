@@ -950,7 +950,9 @@ class IdentityManager:
         log_registry builds a verified-history search for the saved reference,
         including when its head has advanced or the name was replaced. Without
         exact-byte inclusion, signing stays paused.
-        The saved registry URL and API must match before any request.
+        Saved registry bindings must match before any request. Records without
+        an API binding are v1. A v1 record without a URL uses the supplied v1
+        client's URL. A saved URL is never replaced by this fallback.
         If the manager already uses the target, supply the reopened saved source as
         ``previous_key_provider``. Newly created provider state is not recovery.
         """
@@ -965,7 +967,12 @@ class IdentityManager:
         self._validate_persisted_rotation(rotation)
         from .registry_client import _registry_target, _submission_search
 
-        _registry_target(registry_client, (rotation.registry_url, rotation.registry_api))
+        management = _registry_target(
+            registry_client, (rotation.registry_url, rotation.registry_api),
+        )
+        rotation = replace(
+            rotation, registry_url=management.registry_url, registry_api=management.api,
+        )
         previous, target = self._rotation_target(
             rotation,
             previous_key_provider,

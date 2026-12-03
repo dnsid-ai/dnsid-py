@@ -88,7 +88,7 @@ def recovery_document(data: bytes) -> dict[str, Any]:
 
 
 def validate_operation(document: dict[str, Any], key: OperationKey | None = None) -> None:
-    """Validate phase requirements before a write or any registry mutation."""
+    """Validate state and fill legacy v1 bindings before any registry mutation."""
     try:
         canonical_bytes(document)  # Also rejects invalid Unicode in unknown members.
         if type(document.get("schemaVersion")) is not int or document["schemaVersion"] != 1:
@@ -98,7 +98,6 @@ def validate_operation(document: dict[str, Any], key: OperationKey | None = None
             raise ValueError("unsupported recovery phase")
         required = (
             "registryUrl",
-            "registryApi",
             "organizationId",
             "name",
             "governanceId",
@@ -111,8 +110,10 @@ def validate_operation(document: dict[str, Any], key: OperationKey | None = None
         for member in ("registryUrl", "organizationId", "governanceId"):
             if not isinstance(document[member], str) or not document[member].strip():
                 raise ValueError("invalid operation binding")
-        if document["registryApi"] not in {"v1", "v2"}:
-            raise ValueError("invalid registry API binding")
+        if document.get("api", "v1") != "v1" or (
+            document.get("registryApi", "v1") != "v1"
+        ):
+            raise ValueError("Foundry recovery requires the v1 API")
         validate_name(document["name"])
         if normalize_fqdn(document["governanceId"]) != document["governanceId"]:
             raise ValueError("governanceId must be normalized")
@@ -191,10 +192,12 @@ def validate_operation(document: dict[str, Any], key: OperationKey | None = None
             from ..c2sp_tlog.managed_issuance import _validate
             from ._issuance import decode_issuance
 
-            state = decode_issuance(document["issuance"], document["domain"])
+            state = decode_issuance(
+                document["issuance"], document["domain"], registry_url=document["registryUrl"],
+            )
             if state.idempotency_key != issuance_key(expected_request) or (
                 state.registry_url != document["registryUrl"]
-                or state.registry_api != document["registryApi"]
+                or state.registry_api != "v1"
                 or state.governance_id != document["governanceId"]
                 or state.operational_public_key.thumbprint() != initial.thumbprint()
             ):
@@ -231,6 +234,10 @@ def validate_operation(document: dict[str, Any], key: OperationKey | None = None
                     public_only(item)
 
         public_only(document)
+        document.setdefault("api", "v1")
+        if "issuance" in document:
+            document["issuance"].setdefault("registryApi", "v1")
+            document["issuance"].setdefault("registryUrl", document["registryUrl"])
     except Exception as cause:
         raise FoundryStateError("conflicting or corrupt Foundry state", cause=cause) from cause
 

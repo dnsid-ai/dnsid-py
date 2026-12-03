@@ -24,9 +24,13 @@ registration is registry-managed, as `publication_authority` reports.
 Save each registration's `id` (`stream_id`), publication URLs, `registry_url`, and
 `registry_api`. Injected clients and wrappers must report the resolved target
 through `registry_config`. Managed issuance and rotation save that target and
-reject missing or different URL/API bindings on resume, for both v1 and v2.
-Older records without either binding are not resumed automatically. Restore the
-known original bindings before recovery; do not infer them from the supplied client.
+reject a different saved URL or API before any request. Missing API bindings mean
+v1. Legacy v1 records may inherit a missing URL from the supplied v1 client;
+a saved URL must still match. This cannot prove which registry originally
+handled the write, so supply the original v1 client URL. v2 requires both target
+fields and never uses the legacy fallback.
+Foundry reads a missing `api` as v1 and inherits missing legacy issuance bindings
+from its saved parent registry URL. Other Foundry API values are rejected.
 
 v2 creation has no idempotency key. A lost answer remains unresolved; the SDK
 does not create again automatically. Preparation and submission retain a local
@@ -66,9 +70,6 @@ This release also breaks these existing v1 integrations:
 
 - Injected or wrapped registry clients used for publication, issuance, or rotation
   must expose `registry_config = RegistryConfig(resolved_url, "v1")`.
-- Saved issuance, rotation, and source-only Foundry recovery records must contain
-  the original registry URL and API. Records without them no longer resume.
-  Restore only known original bindings; there is no automatic migration.
 - `wait_for_status` and `async_wait_for_status` now require both published DNS and
   `READY` or `ACTIVE` for normal publication completion. Published DNS under
   another state no longer ends the wait unless that state is an explicit
