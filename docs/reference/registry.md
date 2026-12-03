@@ -103,7 +103,7 @@ Operator-side client for managing the local agent's own registration.
 
 Select ``api="v1"`` (default) for the Identity Digital API under ``/api/v1``.
 Select ``api="v2"`` with an explicit base URL for the open DNSid Server,
-contract 0.4.0, under ``/v2``. There is no route probing or fallback.
+contract 0.3.0, under ``/v2``. There is no route probing or fallback.
 v2 supports managed registration, issuance, rotation, and instance-safe
 lifecycle calls; product-only operations raise ``UnsupportedRegistry``.
 
@@ -163,7 +163,7 @@ Initialize the client with a registry base URL and optional credential.
 **Arguments:**
 
 - `base_url` (`str | None`): HTTPS registry base URL, or HTTP loopback URL for the local registry; defaults to ``DEFAULT_REGISTRY_URL`` (the local registry from ``dnsid local up``). Hosted use requires an explicit URL; see `dnsid.registry_client_from_environment`. A trailing slash is stripped. — default `None`
-- `api` (`str`): Management API: ``v1`` (default) or ``v2`` (contract 0.4.0). v2 requires an explicit base URL; there is no route probing or fallback. — default `''`
+- `api` (`str`): Management API: ``v1`` (default) or ``v2`` (contract 0.3.0). v2 requires an explicit base URL; there is no route probing or fallback. — default `''`
 - `transport_config` (`TransportConfig | None`): Effective DNS/TLS settings for SDK-managed requests. — default `None`
 - `api_key` (`str | None`): Owner session or organization API-key credential sent as an ``Authorization: Bearer`` header. Whitespace-only values are treated as absent; without one hosted clients can only read legacy status. The loopback registry does not require a credential. Constructors never read the environment themselves. — default `None`
 

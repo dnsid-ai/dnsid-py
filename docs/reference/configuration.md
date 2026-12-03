@@ -112,7 +112,7 @@ fetches the signed record.su endpoint.
 **Attributes:**
 
 - `registry_url` (`str`): Base URL without an API prefix. Omission permits the loopback default for v1; v2 requires an explicit URL.
-- `api` (`str`): Management API, ``v1`` (default) or ``v2`` (server contract 0.4.0). Empty preserves absence during configuration merging.
+- `api` (`str`): Management API, ``v1`` (default) or ``v2`` (server contract 0.3.0). Empty preserves absence during configuration merging.
 
 ## `PublicationConfig`
 

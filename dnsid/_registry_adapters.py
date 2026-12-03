@@ -182,7 +182,7 @@ class V1Adapter:
 
 
 class V2Adapter(V1Adapter):
-    """Open DNSid Server management API, contract 0.4.0."""
+    """Open DNSid Server management API, contract 0.3.0."""
 
     api = "v2"
     prefix = "/v2"

@@ -135,7 +135,7 @@ def test_real_server_registration_issuance_rotation_and_lifecycle(tmp_path):
                     return False
 
             until(healthy, bool)
-            assert evidence.http.get(url + "/openapi.json").json()["info"]["version"] == "0.4.0"
+            assert evidence.http.get(url + "/openapi.json").json()["info"]["version"] == "0.3.0"
             policy = parse_c2sp_policy_file(
                 evidence.fetch_bounded("https://registry.test/tlog/dnsid-policy", 65536).decode(),
             )

@@ -8,7 +8,7 @@ and platform support for the `dnsid` Python SDK.
 | API selection | Prefix | Supported contract |
 |---|---|---|
 | `v1` (default) | `/api/v1` | Identity Digital API, including `dnsid local` |
-| `v2` | `/v2` | Open DNSid Server `0.4.0` (`info.version`) |
+| `v2` | `/v2` | Open DNSid Server `0.3.0` (`info.version`) |
 
 Select `RegistryClient(url, api="v2")` or set `DNSID_REGISTRY_API=v2` and
 `DNSID_REGISTRY_URL`. v2 requires an explicit URL. The SDK does not probe routes
@@ -38,7 +38,7 @@ checkpoint and entity keys. Without verified inclusion, bytes remain unresolved
 and application signing stays paused. Rotation accepts append-before-publication
 and still verifies public evidence before local activation.
 
-The local integration check uses server PR #251 (on `main` at `7984177`), contract 0.4.0. The server changes
+The local integration check uses server `main` at `7984177`, contract 0.3.0. The server changes
 `info.version` with every contract change from 0.3.0 on.
 
 ```sh

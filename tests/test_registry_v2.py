@@ -1,4 +1,4 @@
-"""Open server 0.4.0 routes, outcomes, and instance-safe recovery."""
+"""Open server 0.3.0 routes, outcomes, and instance-safe recovery."""
 
 import asyncio
 import hashlib

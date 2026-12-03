@@ -147,7 +147,7 @@ workflows, and historical submission confirmation, still need a worker.
 ### Registry API selection
 
 `RegistryClient()` defaults to the Identity Digital v1 API (`/api/v1`).
-For the open DNSid Server's contract 0.4.0, select v2 and supply its base URL:
+For the open DNSid Server's contract 0.3.0, select v2 and supply its base URL:
 
 ```python
 from dnsid import AgentRegistrationInput, RegistryClient
