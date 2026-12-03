@@ -219,7 +219,7 @@ class RegistryConfig:
     Attributes:
         registry_url: Base URL without an API prefix. Omission permits the
             loopback default for v1; v2 requires an explicit URL.
-        api: Management API, ``v1`` (default) or ``v2`` (server contract 0.3.0).
+        api: Management API, ``v1`` (default) or ``v2`` (server contract 0.4.0).
             Empty preserves absence during configuration merging.
     """
 
