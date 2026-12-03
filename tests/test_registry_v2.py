@@ -32,7 +32,6 @@ def agent(**changes):
         "state": "ACTIVE",
         "dns": "published",
         "last_transition_at": "2026-12-03T00:00:00Z",
-        "cancelled": False,
         "pending_entries": [],
         "record": {
             "v": "dnsid-draft-01",
@@ -194,7 +193,7 @@ def test_submission_outcomes(code, body, expected):
         ),
         (agent(chain_head={"entry_hash": "later", "seq": 2}), "indeterminate", 0),
         (agent(pending_entries=[{"entry_hash": "later", "seq": 1}]), "indeterminate", 0),
-        (agent(cancelled=True, state="REVOKED"), "rejected", 0),
+        (None, "rejected", 0),
         (agent(), "submitting", 1),
         (
             agent(
@@ -212,6 +211,8 @@ def test_reconcile_reads_before_any_identical_byte_retry(document, expected, wri
     def handle(request):
         requests.append(request)
         if request.method == "GET":
+            if document is None:
+                return httpx.Response(404, json={"error": "not_found", "message": "cancelled"})
             return httpx.Response(200, json=document)
         assert request.content == ENTRY
         return httpx.Response(202, json={"state": "queued", "entry_hash": HASH})
@@ -292,13 +293,13 @@ def test_lost_lifecycle_answer_reads_registration_without_another_write():
         methods.append(request.method)
         if request.method == "POST":
             raise httpx.ReadTimeout("lost answer")
-        return httpx.Response(200, json=agent(cancelled=True, state="REVOKED"))
+        return httpx.Response(200, json=agent(state="PROVISIONING"))
 
     with client(handle) as registry:
         with pytest.raises(VerificationError) as caught:
             registry.cancel_agent(DOMAIN, "saved_stream")
         assert methods == ["POST", "GET"]
-        assert caught.value.registration_response["cancelled"] is True
+        assert caught.value.registration_response["stream_id"] == "saved_stream"
 
 
 def test_async_uses_the_same_adapter():

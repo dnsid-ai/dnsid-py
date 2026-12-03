@@ -705,7 +705,8 @@ class RegistryClient(AbstractRegistryClient):
         is the transition that removes it. Mirrors ``cancelAgent`` in the
         TypeScript SDK and ``CancelAgent`` in Go. For v2, *agent_id* is required
         and must be the saved registration ID (``stream_id``); cancellation
-        applies only before ISSUANCE submission.
+        applies only before ISSUANCE submission and deletes the registration,
+        so a retried cancel that answers 404 is done.
         """
         return self._run_registry(self._cancel_agent_steps(domain, agent_id))
 
@@ -718,7 +719,15 @@ class RegistryClient(AbstractRegistryClient):
     ) -> Generator[_RegistryCall, Any, LifecycleResult]:
         self._require_auth("cancel_agent")
 
-        data = yield from self._lifecycle_steps("cancel", domain, agent_id)
+        from .exceptions import RegistryRequestError
+
+        try:
+            data = yield from self._lifecycle_steps("cancel", domain, agent_id)
+        except RegistryRequestError as exc:
+            # A v2 cancel deletes the registration, so a retried cancel is 404.
+            if self._adapter.api == "v2" and exc.status_code == 404:
+                return LifecycleResult(id=agent_id, state="")
+            raise
         return self._adapter.lifecycle_result(domain, data)
 
     def _lifecycle_steps(

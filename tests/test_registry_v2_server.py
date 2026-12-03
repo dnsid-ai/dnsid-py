@@ -256,8 +256,13 @@ def test_real_server_registration_issuance_rotation_and_lifecycle(tmp_path):
                 with pytest.raises(RegistryRequestError) as conflict:
                     registry.retire_agent(registration.domain, registration.id)
                 assert conflict.value.registration_replaced
-                assert registry.cancel_agent(replacement.domain, replacement.id).state == "REVOKED"
-                assert registry.get_registration(replacement.domain).protocol_status is None
+                assert registry.cancel_agent(replacement.domain, replacement.id).state == "PROVISIONING"
+                # The cancel deleted the replacement, so the name holds the earlier registration.
+                with pytest.raises(RegistryRequestError) as gone:
+                    registry.cancel_agent(replacement.domain, replacement.id)
+                assert gone.value.registration_replaced
+                earlier = registry.get_registration(replacement.domain)
+                assert earlier.id == registration.id and earlier.protocol_status.state == "RETIRED"
 
                 revoked, _, manager = issue("sdk-revoke")
                 assert (

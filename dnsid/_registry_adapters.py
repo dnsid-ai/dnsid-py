@@ -322,15 +322,11 @@ class V2Adapter(V1Adapter):
                 "cu": "capabilities_url",
             }.items()
         }
-        protocol = (
-            None
-            if data.get("cancelled")
-            else {
-                "state": data.get("state"),
-                "last_transition_at": data.get("last_transition_at"),
-                "revocation_reason": data.get("revocation_reason", ""),
-            }
-        )
+        protocol = {
+            "state": data.get("state"),
+            "last_transition_at": data.get("last_transition_at"),
+            "revocation_reason": data.get("revocation_reason", ""),
+        }
         return {
             **data,
             "id": data.get("stream_id"),
@@ -463,11 +459,12 @@ class V2Adapter(V1Adapter):
 
         entry = json.loads(entry_bytes)
         digest = hashlib.sha256(entry_bytes).hexdigest()
-        if registration is None or registration.id != parse_c2sp_tlog_lr(entry["lr"]).stream_id:
+        if registration is None:
+            # Only a registration with nothing submitted is deleted, by a cancel.
+            return SubmissionResult(state="rejected", entry_hash=digest, error_code="cancelled")
+        if registration.id != parse_c2sp_tlog_lr(entry["lr"]).stream_id:
             return "history"
         raw = registration.raw
-        if raw.get("cancelled") is True:
-            return SubmissionResult(state="rejected", entry_hash=digest, error_code="cancelled")
         pending = raw.get("pending_entries")
         if not isinstance(pending, list) or any(not isinstance(item, dict) for item in pending):
             return "history"

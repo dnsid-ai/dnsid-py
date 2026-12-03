@@ -38,7 +38,7 @@ checkpoint and entity keys. Without verified inclusion, bytes remain unresolved
 and application signing stays paused. Rotation accepts append-before-publication
 and still verifies public evidence before local activation.
 
-The local integration check uses server `main` at `e40d406`, contract 0.3.0. The server changes
+The local integration check uses server `main` at `7984177`, contract 0.3.0. The server changes
 `info.version` with every contract change from 0.3.0 on.
 
 ```sh
