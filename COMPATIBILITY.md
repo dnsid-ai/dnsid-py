@@ -3,6 +3,52 @@
 This document describes the supported Python versions, dependency version ranges,
 and platform support for the `dnsid` Python SDK.
 
+## Registry management APIs
+
+| API selection | Prefix | Supported contract |
+|---|---|---|
+| `v1` (default) | `/api/v1` | Identity Digital API, including `dnsid local` |
+| `v2` | `/v2` | Open DNSid Server `0.4.0` (`info.version`) |
+
+Select `RegistryClient(url, api="v2")` or set `DNSID_REGISTRY_API=v2` and
+`DNSID_REGISTRY_URL`. v2 requires an explicit URL. The SDK does not probe routes
+or fall back to v1. API selection does not change protocol verification or trust.
+
+v2 supports registry-managed registration, issuance, operational-key rotation,
+and lifecycle calls. Foundry, client-signature publication, unregister, Live/proof,
+onboarding, and verification requests raise the shared `UnsupportedRegistry`
+error before network I/O. v2 has no OIDC issuer. `AgentRegistrationInput.managed` now defaults to `None`
+(absent); v1 sends the same request as before, and v2 rejects explicit `False`.
+
+Save each registration's `id` (`stream_id`), publication URLs, `registry_url`, and
+`registry_api`. Injected clients and wrappers must report the resolved target
+through `registry_config`. Managed issuance and rotation save that target and
+reject a different URL or API on resume. Records without `registry_api` are v1.
+For pre-upgrade v1 recovery records that also lack a URL, the SDK uses the supplied
+v1 client; those records cannot establish which URL originally handled the write.
+New v2 recovery records must have both fields.
+
+v2 creation has no idempotency key. A lost answer remains unresolved; the SDK
+does not create again automatically. Preparation and submission retain a local
+journal key but send no `Idempotency-Key` header. Incomplete submissions use
+registration reads before any exact-byte retry. An advanced or replaced stream
+requires a `C2spTlogReader` bound to the saved reference and configured with trusted
+checkpoint and entity keys. Without verified inclusion, bytes remain unresolved
+and application signing stays paused. Rotation accepts append-before-publication
+and still verifies public evidence before local activation.
+
+The local integration check uses server PR #247 at `ef58e02`, contract 0.4.0:
+
+```sh
+make -C ~/server build
+DNSID_SERVER_BIN=~/server/bin/dnsid-server uv run pytest -q tests/test_registry_v2_server.py
+```
+
+The check starts an isolated server and verifies real signed records, checkpoints,
+and lifecycle history. Testnet fetch adapters route advertised HTTPS URLs to its
+loopback HTTP listener and read its zone files. It does not test TLS or DNS transport.
+No design/server contract mismatch was found in these flows.
+
 ## Python Version Support
 
 | Python Version | Status |

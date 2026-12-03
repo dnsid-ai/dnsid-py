@@ -350,7 +350,7 @@ activation/supersession, and durable activation state.
 ### `resume_key_rotation`
 
 ```python
-IdentityManager.resume_key_rotation(registry_client: AbstractRegistryClient, result: KeyRotationResult, *, persist_rotation: KeyRotationPersistenceHook, set_application_signing_paused: ApplicationSigningPauseHook, target_key_provider: KeyProvider | None = None, previous_provider_reference: str = '', target_provider_reference: str = '', previous_key_provider: KeyProvider | None = None) -> KeyRotationResult
+IdentityManager.resume_key_rotation(registry_client: AbstractRegistryClient, result: KeyRotationResult, *, persist_rotation: KeyRotationPersistenceHook, set_application_signing_paused: ApplicationSigningPauseHook, target_key_provider: KeyProvider | None = None, previous_provider_reference: str = '', target_provider_reference: str = '', previous_key_provider: KeyProvider | None = None, confirmation_reader: object | None = None) -> KeyRotationResult
 ```
 
 Resume an exact persisted managed key rotation safely.
@@ -365,8 +365,12 @@ Activated state with signing resumed is terminal: resume restores the
 signer and returns it unchanged. Archive it; the next rotation starts
 with a new state. For
 cross-provider recovery, construct the manager with the reopened saved
-source provider and pass the reopened saved target provider. If the
-manager already uses the target, supply the reopened saved source as
+source provider and pass the reopened saved target provider. For v2,
+reconciliation reads registration state before retrying. Supply a trusted
+``confirmation_reader`` bound to the saved stream if its head has advanced
+or the name was replaced. Without exact-byte inclusion, signing stays paused.
+The saved registry URL and API must match before any request.
+If the manager already uses the target, supply the reopened saved source as
 ``previous_key_provider``. Newly created provider state is not recovery.
 
 ### `verify_domain`

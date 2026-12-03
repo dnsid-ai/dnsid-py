@@ -101,7 +101,13 @@ from dnsid import RegistryClient
 
 Operator-side client for managing the local agent's own registration.
 
-The primary contract is the DNSid registry API under ``/api/v1``:
+Select ``api="v1"`` (default) for the Identity Digital API under ``/api/v1``.
+Select ``api="v2"`` with an explicit base URL for the open DNSid Server,
+contract 0.4.0, under ``/v2``. There is no route probing or fallback.
+v2 supports managed registration, issuance, rotation, and instance-safe
+lifecycle calls; product-only operations raise ``UnsupportedRegistry``.
+
+The v1 routes are:
 
 * ``POST /api/v1/agent`` — register an agent
 * ``POST /api/v1/agent/{fqdn}/verify`` — request verification
@@ -140,10 +146,16 @@ call.  The signed ``_dnsid`` TXT record is authoritative in DNS, not in
 the registry API — read the effective published values (e.g. ku/su) by
 resolving and verifying the record with ``IdentityManager.verify_domain``.
 
+**Attributes:**
+
+- `registry_config` (`RegistryConfig`): Return the resolved management URL and API, including through wrappers.
+- `registry_url` (`str`): Return the base URL without the management prefix.
+- `api` (`str`): Return the management API, not a DNSid protocol version.
+
 ### `RegistryClient` constructor
 
 ```python
-RegistryClient(base_url: str | None = None, *, api_key: str | None = None, transport_config: TransportConfig | None = None) -> None
+RegistryClient(base_url: str | None = None, *, api_key: str | None = None, api: str = '', transport_config: TransportConfig | None = None) -> None
 ```
 
 Initialize the client with a registry base URL and optional credential.
@@ -151,12 +163,21 @@ Initialize the client with a registry base URL and optional credential.
 **Arguments:**
 
 - `base_url` (`str | None`): HTTPS registry base URL, or HTTP loopback URL for the local registry; defaults to ``DEFAULT_REGISTRY_URL`` (the local registry from ``dnsid local up``). Hosted use requires an explicit URL; see `dnsid.registry_client_from_environment`. A trailing slash is stripped. — default `None`
+- `api` (`str`): Management API: ``v1`` (default) or ``v2`` (contract 0.4.0). v2 requires an explicit base URL; there is no route probing or fallback. — default `''`
 - `transport_config` (`TransportConfig | None`): Effective DNS/TLS settings for SDK-managed requests. — default `None`
 - `api_key` (`str | None`): Owner session or organization API-key credential sent as an ``Authorization: Bearer`` header. Whitespace-only values are treated as absent; without one hosted clients can only read legacy status. The loopback registry does not require a credential. Constructors never read the environment themselves. — default `None`
 
 **Raises:**
 
 - `ValueError`: If *base_url* is not a safe HTTPS or loopback HTTP URL, or *api_key* contains control characters that could corrupt the Authorization header.
+
+### `require_supported`
+
+```python
+RegistryClient.require_supported(operation: str) -> None
+```
+
+Reject unavailable operations before requests or key generation.
 
 ### `close`
 
@@ -295,7 +316,7 @@ Async variant of `retire_agent` with the same validation and errors.
 ### `cancel_agent`
 
 ```python
-RegistryClient.cancel_agent(domain: str) -> LifecycleResult
+RegistryClient.cancel_agent(domain: str, agent_id: str = '') -> LifecycleResult
 ```
 
 Cancel an agent that is still inside the registration workflow.
@@ -303,12 +324,14 @@ Cancel an agent that is still inside the registration workflow.
 ``POST /api/v1/agent/{domain}/cancel``. A PENDING agent cannot be
 revoked (the registry answers 409 ``INVALID_TRANSITION``); cancelling
 is the transition that removes it. Mirrors ``cancelAgent`` in the
-TypeScript SDK and ``CancelAgent`` in Go.
+TypeScript SDK and ``CancelAgent`` in Go. For v2, *agent_id* is required
+and must be the saved registration ID (``stream_id``); cancellation
+applies only before ISSUANCE submission.
 
 ### `async_cancel_agent`
 
 ```python
-RegistryClient.async async_cancel_agent(domain: str) -> LifecycleResult
+RegistryClient.async async_cancel_agent(domain: str, agent_id: str = '') -> LifecycleResult
 ```
 
 Async variant of `cancel_agent` with the same validation and errors.
@@ -592,8 +615,9 @@ RegistryClient.prepare_issuance(domain: str, idempotency_key: str) -> PreparedRe
 
 Fetch exact raw ISSUANCE bytes for operational countersigning.
 
-``GET /api/v1/agent/{domain}/tlog/issuance/prepare`` has no request
-body. The response bytes are untrusted. Use
+v1 uses ``GET /api/v1/agent/{domain}/tlog/issuance/prepare``;
+v2 uses ``GET /v2/agent/{domain}/prepare/issuance`` without an
+idempotency header. Neither sends a body. The response is untrusted. Use
 ``dnsid.c2sp_tlog.parse_prepared_issuance`` with the expected identity
 and keys to validate them against the entry's signed ``lr`` before
 countersigning.
@@ -614,10 +638,13 @@ RegistryClient.prepare_key_rotation(domain: str, request: KeyRotationPreparation
 
 Request a registry-prepared KEY_ROTATION envelope.
 
-``POST /api/v1/agent/{domain}/tlog/key-rotation/prepare``
+v1 uses ``POST /api/v1/agent/{domain}/tlog/key-rotation/prepare``;
+v2 uses ``POST /v2/agent/{domain}/prepare/key-rotation`` without an
+idempotency header or reservation. Do not prepare a replacement while
+earlier completed bytes remain unresolved.
 
 This operation requires owner/session/API-key credentials, not an
-agent bearer token. The idempotency key travels as transport metadata
+agent bearer token. For v1, the idempotency key travels as transport metadata
 (``Idempotency-Key`` header); reusing it with different key material fails server-side, as
 does a second preparation against the same previous key.  Only public
 JWK members are sent — a *request.public_key* carrying private
@@ -647,12 +674,12 @@ Submit exact complete canonical entry bytes for append.
 
 ``POST /api/v1/agent/{domain}/tlog/events``
 
-The bytes are sent unchanged as the application/json request body;
-a timeout or indeterminate result is retried with the same bytes and
-the same idempotency key.  The registry's durable idempotency mapping
-returns the original pending/accepted result for the same
-(identity, key, byte-hash) triple and rejects key reuse with
-different bytes.
+The bytes are sent unchanged as application/json. v1 retries use the
+same bytes and idempotency key. v2 sends no idempotency header and maps
+queued to submitting and logged to accepted, checking the exact byte
+hash. After an incomplete or lost answer, call
+`reconcile_prepared_event` before any retry. No write is retried
+automatically.
 
 ### `async_submit_prepared_event`
 
@@ -661,6 +688,27 @@ RegistryClient.async async_submit_prepared_event(domain: str, entry_bytes: bytes
 ```
 
 Async variant of `submit_prepared_event` with the same validation and errors.
+
+### `reconcile_prepared_event`
+
+```python
+RegistryClient.reconcile_prepared_event(domain: str, entry_bytes: bytes, idempotency_key: str, *, reader: Any = None) -> SubmissionResult
+```
+
+Recover saved bytes using the selected API's submission rules.
+
+v1 replays the exact bytes and key. v2 reads the registration first;
+advanced or replaced streams require a proof-verifying C2SP reader
+bound to the saved reference. Missing history leaves the result
+indeterminate and never causes a new preparation.
+
+### `async_reconcile_prepared_event`
+
+```python
+RegistryClient.async async_reconcile_prepared_event(domain: str, entry_bytes: bytes, idempotency_key: str, *, reader: Any = None) -> SubmissionResult
+```
+
+Async variant of `reconcile_prepared_event`.
 
 ## `AgentRegistrationInput`
 
@@ -811,7 +859,10 @@ Durable recovery state for a managed operational-key rotation.
 Entry bytes, their hash, key bindings, and the idempotency key are fixed
 once first persisted. When *activated* is False, call
 ``IdentityManager.resume_key_rotation(registry_client, result)`` to retry
-the exact same bytes under the same idempotency key. Application signing
+the exact same bytes at the saved registry URL and API. v1 uses keyed
+replay; v2 reads registration state and, for advanced or replaced streams,
+searches verified lifecycle history with a supplied confirmation reader.
+A legacy saved record without registry_api is v1. Application signing
 remains paused until accepted submission, local activation/supersession,
 and durable state reconciliation all complete.
 
@@ -823,9 +874,10 @@ from dnsid import SubmissionResult
 
 Typed result of RegistryClient.submit_prepared_event.
 
-*state* is one of "pending", "submitting", "accepted", or "rejected". A pending or
-otherwise indeterminate submission is retried with the exact same entry
-bytes and idempotency key; the entry is never regenerated.
+*state* is pending, submitting, indeterminate, accepted, or rejected.
+Retain exact bytes and the local idempotency key. v1 recovers by keyed
+replay; v2 reads registration state before retrying and may require verified
+history of the saved stream. Never regenerate an unresolved entry.
 
 **Attributes:**
 

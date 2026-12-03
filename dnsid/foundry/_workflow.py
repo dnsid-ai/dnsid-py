@@ -150,6 +150,7 @@ def create(
                         schemaVersion=1,
                         phase="creation-pending",
                         registryUrl=key[0],
+                        registryApi="v1",
                         organizationId=org,
                         governanceId=gi,
                         name=name,
@@ -635,13 +636,24 @@ class _Foundry:
 
     @property
     def registry_url(self) -> str:
-        return self.registry._base_url
+        return self.registry.registry_config.registry_url
 
     def configure(self) -> None:
         from ..manager import validate_dnsid_config
+        from ..registry_client import _registry_target
 
         if self.config.dnsid.identity is not None:
             raise ArgumentError("Foundry create does not accept ordinary identity selectors")
+        if self._registry is None:
+            if self.config.registry.api == "v2":
+                raise UnsupportedRegistry("Foundry create requires the v1 management API")
+            self._registry = RegistryClient(
+                self.config.registry.registry_url or None, api=self.config.registry.api,
+                api_key=self._credential, transport_config=self.config.dnsid.transport,
+            )
+        if _registry_target(self._registry).api != "v1":
+            raise UnsupportedRegistry("Foundry create requires the v1 management API")
+
         validate_dnsid_config(
             self.config.dnsid,
             resolver_injected=self.deps.dns_resolver is not None,
@@ -675,12 +687,6 @@ class _Foundry:
                 self.config.dnsid.transport,
             )
             self.deps.log_registry = self._owned_log_registry
-        if self._registry is None:
-            self._registry = RegistryClient(
-                self.config.registry.registry_url or None,
-                api_key=self._credential,
-                transport_config=self.config.dnsid.transport,
-            )
 
     def onboarding(self) -> tuple[str, str]:
         try:
@@ -729,6 +735,8 @@ class _Foundry:
 
     def bindings(self, operation: dict[str, Any], org: str, gi: str) -> None:
         validate_operation(operation, (self.registry_url, org, operation["name"]))
+        if operation.get("registryApi", "v1") != self.registry.registry_config.api:
+            raise UnsupportedRegistry("saved Foundry registry API differs from the client")
         if operation["governanceId"] != normalize_fqdn(gi):
             raise _BindingMismatch("saved governance binding differs from onboarding")
         configured = self.config.foundry

@@ -733,6 +733,10 @@ concrete implementation; inject a custom subclass via
 verification always fetches the ``su`` endpoint asserted in the signed TXT
 record and never contacts the registry operator API.
 
+**Attributes:**
+
+- `registry_config` (`RegistryConfig`): Return the resolved registry URL and API, including through wrappers.
+
 ### `get_registration`
 
 ```python

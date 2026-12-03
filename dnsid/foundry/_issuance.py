@@ -12,7 +12,7 @@ from ..c2sp_tlog.managed_issuance import (
     issuance_rejected,
 )
 from ..exceptions import RegistryRequestError
-from ..models import JWK, LogRef, PreparedRegistryEvent, SubmissionResult
+from ..models import JWK, LogRef, PreparedRegistryEvent, RegistryConfig, SubmissionResult
 from .errors import FoundryStateError
 from .store import FoundryStore, OperationKey
 
@@ -30,6 +30,8 @@ _FIELDS = {
     "terminal_failure": "terminalFailure",
     "complete": "complete",
     "activation_blocked": "activationBlocked",
+    "registry_url": "registryUrl",
+    "registry_api": "registryApi",
 }
 
 
@@ -38,6 +40,11 @@ class IssuanceRegistry:
 
     def __init__(self, registry: ManagedIssuanceRegistry, store: IssuanceStore) -> None:
         self.registry, self.store = registry, store
+
+    @property
+    def registry_config(self) -> RegistryConfig:
+        """Report the wrapped registry's management target."""
+        return self.registry.registry_config
 
     def prepare_issuance(self, domain: str, idempotency_key: str) -> PreparedRegistryEvent:
         self.store.request_error = None

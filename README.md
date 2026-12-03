@@ -140,8 +140,38 @@ async with registry_client_from_environment() as registry:
 Reuse the client on one event loop and finish requests before closing it.
 Use `await registry.aclose()` if you do not use `async with`.
 Cancellation cannot undo mutations already accepted by the server; reconcile
-the result and reuse the same request and idempotency key when retrying.
-Manager-level publication and rotation workflows still need a worker.
+the result before retrying. v1 retries use the same request and idempotency key;
+v2 recovery reads registration state first. Manager-level publication and rotation
+workflows, and historical submission confirmation, still need a worker.
+
+### Registry API selection
+
+`RegistryClient()` defaults to the Identity Digital v1 API (`/api/v1`).
+For the open DNSid Server's contract 0.4.0, select v2 and supply its base URL:
+
+```python
+from dnsid import AgentRegistrationInput, RegistryClient
+
+with RegistryClient("https://registry.example", api="v2", api_key=credential) as registry:
+    registration = registry.register_agent(AgentRegistrationInput(
+        name="My agent", public_key_jwk=key_provider.signing_key(),
+    ))
+    # Save registration.id, registry_url, registry_api, and publication_config.
+```
+
+Environment loading accepts `DNSID_REGISTRY_API=v2` with `DNSID_REGISTRY_URL`.
+v2 supports registry-managed registration, issuance, rotation, revoke, retire,
+and cancel. Pass the saved `registration.id` to each lifecycle call, including
+`cancel_agent(domain, id)`. Foundry and product-only operations raise
+`UnsupportedRegistry` before requests or key provisioning.
+
+Use the managed issuance/rotation coordinators to retain completed bytes and
+reconcile queued or indeterminate submissions. v2 sends no idempotency header,
+has no keyed creation replay, and cannot recover a lost creation answer by
+creating again automatically. A replaced or advanced stream may require a trusted
+`confirmation_reader` when resuming; unresolved rotation keeps signing paused.
+See [COMPATIBILITY.md](COMPATIBILITY.md#registry-management-apis) for recovery
+rules and the real-server check.
 
 ## Documentation
 

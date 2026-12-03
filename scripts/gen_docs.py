@@ -424,6 +424,7 @@ PAGES: list[dict] = [
             "ValidationError",
             "VerificationError",
             "RegistryRequestError",
+            "UnsupportedRegistry",
             "LifecycleVerificationError",
             "LifecycleErrorCategory",
             "ArgumentError",

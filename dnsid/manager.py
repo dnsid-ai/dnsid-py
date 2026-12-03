@@ -590,7 +590,9 @@ class IdentityManager:
         from ._utils import b64url_encode
         from .exceptions import ValidationError
         from .models import DnsIdTxtRecord, publish_allowed_version
+        from .registry_client import _require_registry_operation
 
+        _require_registry_operation(registry_client, "canonical_record_content")
         registration = registry_client.get_registration(self._local_identity.domain)
         if registration is None:
             raise ValidationError("local identity is not registered")
@@ -697,6 +699,11 @@ class IdentityManager:
             raise ValidationError("local identity is not registered")
         if registration.publication_authority != "registry":
             raise ValidationError("client controls accountable-entity publication")
+        if registration.publication_config is not None and (
+            registration.publication_config.log_ref != self._local_identity.log_ref
+        ):
+            raise ValidationError("local registration was replaced by another identity stream")
+        registration_id = registration.id
 
         status = registry_client.wait_for_status(domain, timeout=timeout, interval=interval)
         if not status.published:
@@ -705,9 +712,11 @@ class IdentityManager:
         registration = registry_client.get_registration(domain)
         if registration is None:
             raise ValidationError("registry registration disappeared after publication")
+        if registration.id != registration_id:
+            raise ValidationError("registration was replaced while waiting for publication")
         if registration.publication_authority != "registry":
             raise ValidationError("registry publication authority changed while waiting")
-        if registration.registry_status in {"REJECTED", "CANCELLED", "ERROR"}:
+        if registration.registry_status in {"REJECTED", "CANCELLED", "ERROR", "REVOKED", "RETIRED"}:
             raise ValidationError(f"registry publication failed: {registration.registry_status}")
         if registration.dns_published is not True:
             raise ValidationError("registry did not confirm DNS publication")
@@ -791,6 +800,9 @@ class IdentityManager:
 
         domain = self._local_identity.domain
         lr = self._local_identity.log_ref
+        from .registry_client import _registry_target
+
+        management = _registry_target(registry_client)
         self._validate_rotation_hooks(persist_rotation, set_application_signing_paused)
         self._validate_rotation_idempotency_key(idempotency_key)
 
@@ -871,6 +883,7 @@ class IdentityManager:
             application_signing_paused=True,
             previous_provider_reference=previous_provider_reference,
             new_provider_reference=target_provider_reference,
+            registry_url=management.registry_url, registry_api=management.api,
         )
         try:
             self._persist_rotation(persist_rotation, result)
@@ -914,6 +927,7 @@ class IdentityManager:
         previous_provider_reference: str = "",
         target_provider_reference: str = "",
         previous_key_provider: KeyProvider | None = None,
+        confirmation_reader: object | None = None,
     ) -> KeyRotationResult:
         """Resume an exact persisted managed key rotation safely.
 
@@ -927,8 +941,12 @@ class IdentityManager:
         signer and returns it unchanged. Archive it; the next rotation starts
         with a new state. For
         cross-provider recovery, construct the manager with the reopened saved
-        source provider and pass the reopened saved target provider. If the
-        manager already uses the target, supply the reopened saved source as
+        source provider and pass the reopened saved target provider. For v2,
+        reconciliation reads registration state before retrying. Supply a trusted
+        ``confirmation_reader`` bound to the saved stream if its head has advanced
+        or the name was replaced. Without exact-byte inclusion, signing stays paused.
+        The saved registry URL and API must match before any request.
+        If the manager already uses the target, supply the reopened saved source as
         ``previous_key_provider``. Newly created provider state is not recovery.
         """
         from .exceptions import (
@@ -940,6 +958,9 @@ class IdentityManager:
         self._validate_rotation_hooks(persist_rotation, set_application_signing_paused)
         rotation = self._clone_rotation(result)
         self._validate_persisted_rotation(rotation)
+        from .registry_client import _registry_target
+
+        _registry_target(registry_client, rotation.registry_url, rotation.registry_api)
         previous, target = self._rotation_target(
             rotation,
             previous_key_provider,
@@ -1018,6 +1039,8 @@ class IdentityManager:
             set_application_signing_paused,
             previous,
             target,
+            reconcile=True,
+            reader=confirmation_reader,
         )
 
     def _submit_rotation(
@@ -1028,19 +1051,26 @@ class IdentityManager:
         set_application_signing_paused: ApplicationSigningPauseHook,
         previous: KeyProvider,
         target: KeyProvider,
+        *, reconcile: bool = False, reader: object | None = None,
     ) -> KeyRotationResult:
         from .exceptions import ManagedKeyRotationSubmissionError
+        from .registry_client import _reconcile_prepared_event
 
         try:
-            submission = registry_client.submit_prepared_event(
-                rotation.domain, rotation.entry_bytes, rotation.idempotency_key
+            submission = (
+                _reconcile_prepared_event(
+                    registry_client, rotation.domain, rotation.entry_bytes,
+                    rotation.idempotency_key, reader,
+                ) if reconcile else registry_client.submit_prepared_event(
+                    rotation.domain, rotation.entry_bytes, rotation.idempotency_key,
+                )
             )
         except Exception as exc:
             from .exceptions import ValidationError, VerificationError
 
-            terminal = isinstance(exc, (ArgumentError, ValidationError)) or (
+            terminal = not reconcile and (isinstance(exc, (ArgumentError, ValidationError)) or (
                 isinstance(exc, VerificationError) and not exc.transient
-            )
+            ))
             if terminal:
                 raise ManagedKeyRotationSubmissionError(
                     "managed key-rotation submission failed validation",

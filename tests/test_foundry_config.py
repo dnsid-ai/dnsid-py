@@ -146,7 +146,8 @@ def test_one_argument_facade_loads_environment_and_separate_credential(tmp_path,
         with create("one-call") as identity:
             assert identity.domain == DOMAIN
         registry.assert_called_once_with(
-            server._base_url, api_key="secret-from-environment", transport_config=TransportConfig()
+            server._base_url, api="", api_key="secret-from-environment",
+            transport_config=TransportConfig()
         )
     documents = list((tmp_path / ".dnsid/foundry").glob("*.json"))
     assert len(documents) == 1 and "secret-from-environment" not in documents[0].read_text()
@@ -192,7 +193,7 @@ def test_missing_configured_key_fails_before_registry_calls(tmp_path, source):
     if source == "cli_directory":
         path.mkdir()
     config = LoadedConfig(key_source=KeySource(**{source: str(path)}))
-    registry = Mock()
+    registry = Mock(registry_config=RegistryConfig("https://registry.example", "v1"))
     with (
         pytest.warns(UserWarning, match="Local file keys"),
         pytest.raises(KeyMissing, match="create the key first") as caught,

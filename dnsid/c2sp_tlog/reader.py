@@ -29,6 +29,7 @@ from ..models import (
     LogRef,
     MigrationEvent,
     RevocationEvent,
+    SubmissionResult,
     VerifiedCutoffHistory,
 )
 from . import prepared as prepared_mod
@@ -952,6 +953,27 @@ class C2spTlogReader(LogReader):
             if exc.category is None:
                 exc.category = C2spLifecycleErrorCategory.INVALID_EVIDENCE
             raise
+
+    @_verification_boundary
+    def confirm_submission(self, domain: str, data: bytes) -> SubmissionResult | None:
+        """Find exact saved bytes in this stream's freshly verified lifecycle history.
+
+        Uses the reader's configured entity anchor, checkpoint trust, continuity,
+        and resource limits. Inclusion alone does not confirm live publication.
+        """
+        import hashlib
+
+        history = self._load_complete_history(domain, require_fresh=True)
+        for occurrence in history.current_stream_events:
+            if occurrence.data == data:
+                event = occurrence.event
+                return SubmissionResult(
+                    state="accepted", entry_hash=hashlib.sha256(data).hexdigest(),
+                    index=occurrence.index,
+                    log_ref=LogRef.parse(f"{self.parsed.lr}@{occurrence.index}"),
+                    key_id=event.new_kid if isinstance(event, KeyRotationEvent) else "",
+                )
+        return None
 
     def _load_complete_history(
         self,

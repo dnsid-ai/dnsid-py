@@ -572,6 +572,17 @@ C2spTlogReader.async async_read_event(ref: LogRef) -> AnyLogEvent
 
 Verify an exact occurrence, its inclusion proof and lifecycle authority.
 
+### `confirm_submission`
+
+```python
+C2spTlogReader.confirm_submission(domain: str, data: bytes) -> SubmissionResult | None
+```
+
+Find exact saved bytes in this stream's freshly verified lifecycle history.
+
+Uses the reader's configured entity anchor, checkpoint trust, continuity,
+and resource limits. Inclusion alone does not confirm live publication.
+
 ## `C2spTlogReaderOptions`
 
 ```python
@@ -986,6 +997,10 @@ from dnsid.c2sp_tlog import ManagedIssuanceRegistry
 
 The existing registry preparation and exact-byte submission surface.
 
+**Attributes:**
+
+- `registry_config` (`RegistryConfig`): Return the resolved management URL and API, including through wrappers.
+
 ### `prepare_issuance`
 
 ```python
@@ -1008,7 +1023,7 @@ Submit exactly the persisted bytes.
 from dnsid.c2sp_tlog import ManagedIssuanceState
 ```
 
-Recovery record; completed bytes and the idempotency key never change.
+Recovery record bound to the registry URL/API and exact completed bytes.
 
 ## `ManagedIssuanceStore`
 
@@ -1938,13 +1953,16 @@ from dnsid.c2sp_tlog import resume_managed_issuance
 ```
 
 ```python
-resume_managed_issuance(*, domain: str, log_reference: str, entity_public_key: JWK, key_provider: KeyProvider, registry_client: ManagedIssuanceRegistry, store: ManagedIssuanceStore, set_activation_blocked: Callable[[bool], None]) -> ManagedIssuanceState
+resume_managed_issuance(*, domain: str, log_reference: str, entity_public_key: JWK, key_provider: KeyProvider, registry_client: ManagedIssuanceRegistry, store: ManagedIssuanceStore, set_activation_blocked: Callable[[bool], None], confirmation_reader: object | None = None) -> ManagedIssuanceState
 ```
 
 Resume authoritative state, without re-signing fixed bytes.
 
 Completed historical bytes can be recovered without the initial private key.
 The caller separately validates the current application signing binding.
+Resume rejects a different registry URL or API before any request. v2 reads
+registration state before retrying; advanced or replaced streams need a trusted
+C2SP confirmation_reader bound to the saved stream. Unresolved bytes stay blocked.
 
 ## `sign_prepared_event`
 

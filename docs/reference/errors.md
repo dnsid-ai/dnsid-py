@@ -100,6 +100,16 @@ RegistryRequestError(path: str, status_code: int, error_code: str = '') -> None
 
 Build the error for *path* from the status and the registry's error code.
 
+## `UnsupportedRegistry`
+
+```python
+from dnsid import UnsupportedRegistry
+```
+
+*Bases:* `FoundryError`
+
+The selected registry lacks an operation; shared with Foundry workflows.
+
 ## `LifecycleVerificationError`
 
 ```python
