@@ -33,12 +33,12 @@ does not create again automatically. Preparation and submission retain a local
 journal key but send no `Idempotency-Key` header. Incomplete submissions use
 registration reads before any exact-byte retry; v2 `submit_prepared_event` does
 this read itself and accepts an optional `search: SubmissionSearch`. The callable
-searches the saved stream\u0027s verified history for exact bytes and returns an accepted
+searches the saved stream's verified history for exact bytes and returns an accepted
 `SubmissionResult` or `None`. A search failure returns `indeterminate` with the
 exception in `cause`; that diagnostic is not recovery data. Managed v2 issuance
-requires `log_registry`, and rotation uses the manager\u0027s configured log registry.
+requires `log_registry`, and rotation uses the manager's configured log registry.
 They build and pass the search on every submission, including recovery, using the
-saved log reference and the binding\u0027s checkpoint/entity trust. The SDK does not
+saved log reference and the binding's checkpoint/entity trust. The SDK does not
 build this search from registry answers. Without verified inclusion, bytes remain unresolved
 and application signing stays paused. Only an application or operator decision,
 such as revocation and reissuance, can resolve that state. A registration read
@@ -59,6 +59,24 @@ The check starts an isolated server and verifies real signed records, checkpoint
 and lifecycle history. Testnet fetch adapters route advertised HTTPS URLs to its
 loopback HTTP listener and read its zone files. It does not test TLS or DNS transport.
 No design/server contract mismatch was found in these flows.
+
+### Upgrading existing v1 integrations
+
+This release also breaks these existing v1 integrations:
+
+- Injected or wrapped registry clients used for publication, issuance, or rotation
+  must expose `registry_config = RegistryConfig(resolved_url, "v1")`.
+- Saved issuance, rotation, and source-only Foundry recovery records must contain
+  the original registry URL and API. Records without them no longer resume.
+  Restore only known original bindings; there is no automatic migration.
+- `wait_for_status` and `async_wait_for_status` now require both published DNS and
+  `READY` or `ACTIVE` for normal publication completion. Published DNS under
+  another state no longer ends the wait unless that state is an explicit
+  `target_state`.
+
+HTTP failures from `prepare_key_rotation` now raise `RegistryRequestError`,
+which preserves the status and registry error code. It remains a subclass of
+`VerificationError`, so existing handlers for that base class still work.
 
 ## Python Version Support
 

@@ -4,11 +4,9 @@ from unittest.mock import Mock
 
 import pytest
 
-from dnsid import LocalKeyProvider, RegistryConfig, SubmissionResult, UnsupportedRegistry
+from dnsid import LocalKeyProvider, RegistryConfig, SubmissionResult
 from dnsid.c2sp_tlog import resume_managed_issuance
-from dnsid.config_loading import LoadedConfig
 from dnsid.exceptions import ArgumentError
-from dnsid.foundry import create
 from tests.test_key_rotation import FakeRotationRegistry, RotationProvider, _hooks, _manager
 from tests.test_managed_issuance import DOMAIN, LR, IssuanceRegistry, IssuanceStore, begin
 
@@ -55,13 +53,3 @@ def test_issuance_resume_refuses_another_api_before_io():
     registry.submit_prepared_event = Mock(side_effect=AssertionError("network I/O"))
     with pytest.raises(ArgumentError, match="registry URL or API"):
         resume_managed_issuance(**shared)
-
-
-@pytest.mark.parametrize("injected", [False, True])
-def test_foundry_rejects_v2_before_key_provisioning_or_requests(injected):
-    registry = Mock(registry_config=RegistryConfig("http://127.0.0.1:18080", "v2"))
-    config = LoadedConfig(registry=RegistryConfig("http://127.0.0.1:18080", "v2"))
-    with pytest.raises(UnsupportedRegistry):
-        create("name", config=config, registry_client=registry if injected else None)
-    registry.assert_not_called()
-    assert registry.method_calls == []

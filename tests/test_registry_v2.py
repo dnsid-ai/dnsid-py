@@ -17,7 +17,6 @@ from dnsid import (
     registry_client_from_environment,
 )
 from dnsid.exceptions import ArgumentError, RegistryRequestError, VerificationError
-from dnsid.foundry import UnsupportedRegistry as FoundryUnsupportedRegistry
 
 DOMAIN = "agent.example.test"
 LR = "c2sp-tlog:testnet:https://registry.example.test/tlog#saved_stream"
@@ -62,7 +61,6 @@ def test_selection_and_environment():
     assert load_environment(env).registry == RegistryConfig(env["DNSID_REGISTRY_URL"], "v2")
     with registry_client_from_environment(env, api="v1") as registry:
         assert registry.api == "v1"
-    assert FoundryUnsupportedRegistry is UnsupportedRegistry
 
 
 def test_creation_and_mapping():

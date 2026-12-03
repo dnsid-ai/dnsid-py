@@ -174,7 +174,8 @@ creating again automatically. For v2 issuance, supply `log_registry`; rotation u
 the saved stream for every submission and recovery call. Unresolved results keep
 signing paused; search failures remain available as `submission.cause`.
 See [COMPATIBILITY.md](COMPATIBILITY.md#registry-management-apis) for recovery
-rules and the real-server check.
+rules and the real-server check. Existing v1 users should also read the
+[upgrade notes](COMPATIBILITY.md#upgrading-existing-v1-integrations).
 
 ## Documentation
 
