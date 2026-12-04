@@ -276,6 +276,7 @@ def test_lost_creation_is_not_replayed():
         with pytest.raises(VerificationError) as caught:
             registry.register_agent(
                 AgentRegistrationInput(
+                    domain=DOMAIN,
                     public_key_jwk=LocalKeyProvider.generate().signing_key(),
                 )
             )

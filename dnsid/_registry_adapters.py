@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import hashlib
 import json
 from collections.abc import Generator
@@ -11,6 +12,8 @@ from urllib.parse import quote
 
 from .exceptions import ArgumentError, ParseError, UnsupportedRegistry, ValidationError
 from .models import (
+    AgentListItem,
+    AgentListResponse,
     AgentRegistration,
     AgentRegistrationInput,
     LifecycleResult,
@@ -29,6 +32,14 @@ class V1Adapter:
     api = "v1"
     prefix = "/api/v1"
     check_rejection = False
+    registration_status: int | tuple[int, ...] = 201
+    list_cursor = "cursor"
+    list_next = "next_cursor"
+    list_item_fields = {
+        "id": "id", "domain": "domain", "domain_display": "domain_display",
+        "status": "status", "created_at": "created_at", "environment": "environment",
+        "updated_at": "updated_at",
+    }
 
     def require_status_auth(self, client: Any) -> None:
         pass
@@ -66,7 +77,7 @@ class V1Adapter:
         pass
 
     def route(self, operation: str, domain: str = "") -> str:
-        if operation == "register_agent":
+        if operation in {"register_agent", "list_agents"}:
             return f"{self.prefix}/agent"
         if operation == "get_organization_onboarding":
             return f"{self.prefix}/org/onboarding"
@@ -88,6 +99,43 @@ class V1Adapter:
 
     def registration_body(self, body: dict[str, Any]) -> dict[str, Any]:
         return body
+
+    def agent_list(self, data: dict[str, Any]) -> AgentListResponse:
+        from .registry_client import _require_str, _require_string
+
+        agents = data.get("agents")
+        if not isinstance(agents, list) or any(not isinstance(row, dict) for row in agents):
+            raise ValidationError("registry agent list must contain an agents array of objects")
+        result = AgentListResponse(
+            next_cursor=_require_string(
+                {self.list_next: data.get(self.list_next, "")},
+                self.list_next, "registry agent list",
+            ),
+        )
+        for row in agents:
+            fields: dict[str, Any] = {}
+            for name, wire_name in self.list_item_fields.items():
+                if name.endswith("_at"):
+                    value = row.get(wire_name)
+                    if value is None or value == "":
+                        fields[name] = None
+                        continue
+                    try:
+                        parsed = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+                        if parsed.tzinfo is None:
+                            raise ValueError("timestamp requires a timezone")
+                    except (AttributeError, TypeError, ValueError) as exc:
+                        raise ValidationError(
+                            f"registry agent list has invalid {wire_name}",
+                        ) from exc
+                    fields[name] = parsed
+                else:
+                    read = _require_str if name in {"id", "domain", "status"} else _require_string
+                    fields[name] = read(
+                        {wire_name: row.get(wire_name, "")}, wire_name, "registry agent list item",
+                    )
+            result.agents.append(AgentListItem(**fields))
+        return result
 
     def created_registration(
         self,
@@ -188,6 +236,13 @@ class V2Adapter(V1Adapter):
     api = "v2"
     prefix = "/v2"
     check_rejection = True
+    registration_status = (201, 200)
+    list_cursor = "next"
+    list_next = "next_token"
+    list_item_fields = {
+        "id": "stream_id", "domain": "fqdn", "domain_display": "fqdn_display",
+        "status": "state", "created_at": "created_at",
+    }
 
     def require_status_auth(self, client: Any) -> None:
         client._require_auth("get_status")
@@ -262,6 +317,7 @@ class V2Adapter(V1Adapter):
     def require_supported(self, operation: str) -> None:
         if operation not in {
             "register_agent",
+            "list_agents",
             "get_registration",
             "get_status",
             "prepare_issuance",
@@ -300,8 +356,10 @@ class V2Adapter(V1Adapter):
             )
         ):
             raise ArgumentError("v2 does not accept registration selectors or metadata")
-        if key is not None or input.idempotency_key:
-            raise ArgumentError("v2 creation has no idempotency key; a lost response is unresolved")
+        if key or input.idempotency_key:
+            raise ArgumentError("v2 creation has no idempotency key")
+        if not input.domain:
+            raise ArgumentError("v2 registration requires domain")
         if input.public_key_jwk is None:
             raise ArgumentError("v2 registration requires public_key_jwk")
 

@@ -201,14 +201,21 @@ Close both pools after the last request, on the async pool's event loop.
 RegistryClient.register_agent(input: AgentRegistrationInput, idempotency_key: str | None = None) -> AgentRegistration
 ```
 
-Create an identity using exact-domain, GI/root, or public-key-only input.
+Create an identity without automatic retries.
 
-Omitted selectors generate a sandbox name. The registry resolves hosting;
+v1 accepts exact-domain, GI/root, or public-key-only input and HTTP 201.
+Omitted v1 selectors generate a sandbox name. The registry resolves hosting;
 an exact domain does not imply client-controlled publication. Explicit
 legacy selectors are sent unchanged. Managed Live uses register_live_agent.
+A v1 idempotency key is transport metadata; retain the same request and key.
 
-An optional idempotency key is transport metadata. Retry with the same
-complete request and key; this method never retries automatically.
+v2 requires domain and public_key_jwk, rejects an idempotency key, and
+accepts HTTP 201 or a pre-issuance HTTP 200 replay. Replay must retain the
+FQDN, public key (including kid), name, and capabilities URL. After ISSUANCE
+submission, read status instead. Cancellation or name reuse can make a
+repeated POST create a replacement: compare any known stream ID before
+accepting recovery. Without a known ID, replay cannot prove recovery of
+the original registration.
 SDK errors retain registration_request, registration_idempotency_key, and
 registration_response (known creation facts), without exposing credentials.
 The returned publication snapshot does not establish counterparty trust.
@@ -478,6 +485,28 @@ RegistryClient.async async_get_organization_onboarding(*, expected_org_id: str |
 
 Async variant of `get_organization_onboarding`.
 
+### `list_agents`
+
+```python
+RegistryClient.list_agents(options: ListAgentsOptions | None = None) -> AgentListResponse
+```
+
+List registrations using the server's default page size unless specified.
+
+Routes are GET /api/v1/agent (v1) and GET /v2/agent (v2).
+Pass next_cursor unchanged as options.cursor. v2 defaults to registrations
+that have not ended; each page is a fresh query, not a snapshot. Identify
+v2 rows by stream ID, not domain. Environment and updated_at remain unset
+on v2 because the server does not supply them.
+
+### `async_list_agents`
+
+```python
+RegistryClient.async async_list_agents(options: ListAgentsOptions | None = None) -> AgentListResponse
+```
+
+Async variant of `list_agents` with the same validation and errors.
+
 ### `get_registration`
 
 ```python
@@ -702,7 +731,8 @@ from dnsid import AgentRegistrationInput
 
 Unified registration selectors and optional legacy settings.
 
-Use domain for an exact FQDN, root_domain for an assigned name under an
+v2 requires domain and public_key_jwk and accepts no idempotency key.
+On v1, use domain for an exact FQDN, root_domain for an assigned name under an
 active delegated zone, or governance_domain for GI-selected creation.
 domain and root_domain are mutually exclusive. Assigned names require a
 public key; public-key-only input selects the sandbox root. The registry
@@ -717,6 +747,32 @@ from dnsid import AgentRegistration
 ```
 
 Agent registration record returned by the registry.
+
+## `ListAgentsOptions`
+
+```python
+from dnsid import ListAgentsOptions
+```
+
+Agent-list page size and opaque cursor; zero limit uses the server default.
+
+## `AgentListItem`
+
+```python
+from dnsid import AgentListItem
+```
+
+Registration summary; v2 identifies rows by stream ID, not domain.
+
+v2 does not supply environment or updated_at; these remain unset.
+
+## `AgentListResponse`
+
+```python
+from dnsid import AgentListResponse
+```
+
+Registration page; pass next_cursor unchanged as the next request's cursor.
 
 ## `LiveAgentRegistrationInput`
 

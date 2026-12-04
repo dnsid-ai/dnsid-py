@@ -14,7 +14,7 @@ Select `RegistryClient(url, api="v2")` or set `DNSID_REGISTRY_API=v2` and
 `DNSID_REGISTRY_URL`. v2 requires an explicit URL. The SDK does not probe routes
 or fall back to v1. API selection does not change protocol verification or trust.
 
-v2 supports registry-managed registration, issuance, operational-key rotation,
+v2 supports registry-managed registration, listing, issuance, operational-key rotation,
 and lifecycle calls. Foundry, client-signature publication, unregister, Live/proof,
 onboarding, and verification requests raise the shared `UnsupportedRegistry`
 error before network I/O. The error carries `api` and `operation_name` and is
@@ -32,10 +32,44 @@ fields and never uses the legacy fallback.
 Foundry reads a missing `api` as v1 and inherits missing legacy issuance bindings
 from its saved parent registry URL. Other Foundry API values are rejected.
 
-v2 creation has no idempotency key. A lost answer remains unresolved; the SDK
-does not create again automatically. Preparation and submission retain a local
-journal key but send no `Idempotency-Key` header. Incomplete submissions use
-registration reads before any exact-byte retry; v2 `submit_prepared_event` does
+v2 creation requires an explicit domain and public key; omission raises
+`ArgumentError` before network I/O. It has no idempotency key or automatic retry.
+The server returns HTTP 201 for creation or HTTP 200 for an identical-request replay
+while the registration is `PROVISIONING` with no chain head or pending entries,
+before ISSUANCE submission. Retain the same FQDN, public key JWK (including `kid`),
+display name, and capabilities URL. After ISSUANCE submission, read status instead.
+
+Replay is not permanent idempotency: after cancellation or name reuse, another
+POST can create a new registration. Errors preserve the exact request, registry
+target, and any known creation facts. Compare any known stream ID with replay or
+status results; a different ID is a replacement and must not overwrite the saved
+registration. Without a known stream ID, replay cannot prove it recovered the
+original registration. v1 keyed recovery still requires the original request and key.
+
+`list_agents` and `async_list_agents` accept optional `ListAgentsOptions` and return
+`AgentListResponse`. Omitted options use the server's default page size.
+
+| Common field | v1 wire name | v2 wire name |
+|---|---|---|
+| Options `limit` | `limit` | `limit` |
+| Options `cursor` | `cursor` | `next` |
+| Response `next_cursor` | `next_cursor` | `next_token` |
+| Item `id` | `id` | `stream_id` |
+| Item `domain` | `domain` | `fqdn` |
+| Item `domain_display` | `domain_display` | `fqdn_display` |
+| Item `status` | `status` | `state` |
+| Item `created_at` | `created_at` | `created_at` |
+| Item `environment` | `environment` | Unset (`""`) |
+| Item `updated_at` | `updated_at` | Unset (`None`) |
+
+Both APIs return `agents`; timestamps decode to timezone-aware `datetime` values.
+Pass `next_cursor` back as `cursor` without decoding or changing it. v2 listing
+defaults to registrations that have not ended. Identify rows by stream ID because
+names can be reused. Each v2 page is a fresh query, not a snapshot.
+
+Preparation and submission retain a local journal key but send no `Idempotency-Key`
+header. Incomplete submissions use registration reads before any exact-byte retry;
+v2 `submit_prepared_event` does
 this read itself and accepts an optional `search: SubmissionSearch`. The callable
 searches the saved stream's verified history for exact bytes and returns an accepted
 `SubmissionResult` or `None`. A search failure returns `indeterminate` with the
@@ -51,7 +85,7 @@ Publication waiting requires `READY` (v1) or `ACTIVE` (v2), plus DNS publication
 Rotation accepts append-before-publication
 and still verifies public evidence before local activation.
 
-The local integration check uses server `main` at `7984177`, contract 0.3.0. The server changes
+The local integration check uses server `main` at `ccc35be`, contract 0.3.0. The server changes
 `info.version` with every contract change from 0.3.0 on.
 
 ```sh

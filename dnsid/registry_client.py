@@ -7,7 +7,7 @@ import re
 from collections.abc import Generator
 from dataclasses import replace
 from typing import Any, TypeVar, cast
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 
@@ -17,12 +17,14 @@ from .enums import RegistryRevocationReason
 from .interfaces import AbstractRegistryClient
 from .models import (
     JWK,
+    AgentListResponse,
     AgentRegistration,
     AgentRegistrationInput,
     AgentStatus,
     CanonicalRecordContentResponse,
     KeyRotationPreparationRequest,
     LifecycleResult,
+    ListAgentsOptions,
     LiveAgentRegistrationInput,
     LiveChallengeTranscript,
     LiveProofReissueRequest,
@@ -403,14 +405,21 @@ class RegistryClient(AbstractRegistryClient):
     def register_agent(
         self, input: AgentRegistrationInput, idempotency_key: str | None = None
     ) -> AgentRegistration:
-        """Create an identity using exact-domain, GI/root, or public-key-only input.
+        """Create an identity without automatic retries.
 
-        Omitted selectors generate a sandbox name. The registry resolves hosting;
+        v1 accepts exact-domain, GI/root, or public-key-only input and HTTP 201.
+        Omitted v1 selectors generate a sandbox name. The registry resolves hosting;
         an exact domain does not imply client-controlled publication. Explicit
         legacy selectors are sent unchanged. Managed Live uses register_live_agent.
+        A v1 idempotency key is transport metadata; retain the same request and key.
 
-        An optional idempotency key is transport metadata. Retry with the same
-        complete request and key; this method never retries automatically.
+        v2 requires domain and public_key_jwk, rejects an idempotency key, and
+        accepts HTTP 201 or a pre-issuance HTTP 200 replay. Replay must retain the
+        FQDN, public key (including kid), name, and capabilities URL. After ISSUANCE
+        submission, read status instead. Cancellation or name reuse can make a
+        repeated POST create a replacement: compare any known stream ID before
+        accepting recovery. Without a known ID, replay cannot prove recovery of
+        the original registration.
         SDK errors retain registration_request, registration_idempotency_key, and
         registration_response (known creation facts), without exposing credentials.
         The returned publication snapshot does not establish counterparty trust.
@@ -450,7 +459,7 @@ class RegistryClient(AbstractRegistryClient):
         key = input.idempotency_key if idempotency_key is None else idempotency_key
         if key:
             _validate_tlog_idempotency_key(key)
-        elif idempotency_key is not None:
+        elif idempotency_key is not None and self.api == "v1":
             raise ArgumentError("idempotency_key must not be empty")
 
         body: dict[str, Any] = {}
@@ -488,7 +497,7 @@ class RegistryClient(AbstractRegistryClient):
                 self._adapter.route("register_agent"),
                 self._adapter.registration_body(body),
                 extra_headers=self._adapter.idempotency_headers(key),
-                expected_status=201,
+                expected_status=self._adapter.registration_status,
             )
             created = self._adapter.created_registration(
                 body.get("domain", ""), self._base_url, data,
@@ -1097,6 +1106,58 @@ class RegistryClient(AbstractRegistryClient):
         )
         return data
 
+    def list_agents(self, options: ListAgentsOptions | None = None) -> AgentListResponse:
+        """List registrations using the server's default page size unless specified.
+
+        Routes are GET /api/v1/agent (v1) and GET /v2/agent (v2).
+        Pass next_cursor unchanged as options.cursor. v2 defaults to registrations
+        that have not ended; each page is a fresh query, not a snapshot. Identify
+        v2 rows by stream ID, not domain. Environment and updated_at remain unset
+        on v2 because the server does not supply them.
+        """
+        return self._run_registry(self._list_agents_steps(options))
+
+    async def async_list_agents(
+        self, options: ListAgentsOptions | None = None,
+    ) -> AgentListResponse:
+        """Async variant of :meth:`list_agents` with the same validation and errors."""
+        return await self._async_run_registry(self._list_agents_steps(options))
+
+    def _list_agents_steps(
+        self, options: ListAgentsOptions | None,
+    ) -> Generator[_RegistryCall, Any, AgentListResponse]:
+        from .enums import VerificationCode
+        from .exceptions import ArgumentError, RegistryRequestError, VerificationError
+
+        self._require_auth("list_agents")
+        params: dict[str, str | int] = {}
+        if options is not None:
+            if type(options.limit) is not int or options.limit < 0:
+                raise ArgumentError("list limit must be a nonnegative integer")
+            if not isinstance(options.cursor, str):
+                raise ArgumentError("list cursor must be a string")
+            if options.limit:
+                params["limit"] = options.limit
+            if options.cursor:
+                params[self._adapter.list_cursor] = options.cursor
+        path = self._adapter.route("list_agents")
+        if params:
+            path += "?" + urlencode(params)
+        try:
+            response = yield _RegistryCall(
+                "_http_request", "GET", self._base_url + path,
+                headers=self._auth_headers(), timeout=10.0,
+            )
+        except httpx.TransportError as exc:
+            raise VerificationError(
+                VerificationCode.LOG_ERROR,
+                f"Registry agent list request failed: {self._transport_detail(exc)}",
+                transient=True,
+            ) from None
+        if not response.is_success:
+            raise RegistryRequestError(path, response.status_code, _registry_error_code(response))
+        return self._adapter.agent_list(_parse_json(response, "registry agent list"))
+
     def get_registration(self, domain: str) -> AgentRegistration | None:
         """Read authenticated management status without conflating status namespaces.
 
@@ -1641,7 +1702,7 @@ class RegistryClient(AbstractRegistryClient):
         path: str,
         body: dict[str, Any] | None = None,
         extra_headers: dict[str, str] | None = None,
-        expected_status: int | None = None,
+        expected_status: int | tuple[int, ...] | None = None,
     ) -> dict[str, Any]:
         return self._run_registry(self._post_steps(path, body, extra_headers, expected_status))
 
@@ -1650,7 +1711,7 @@ class RegistryClient(AbstractRegistryClient):
         path: str,
         body: dict[str, Any] | None = None,
         extra_headers: dict[str, str] | None = None,
-        expected_status: int | None = None,
+        expected_status: int | tuple[int, ...] | None = None,
     ) -> dict[str, Any]:
         return await self._async_run_registry(
             self._post_steps(path, body, extra_headers, expected_status),
@@ -1661,7 +1722,7 @@ class RegistryClient(AbstractRegistryClient):
         path: str,
         body: dict[str, Any] | None = None,
         extra_headers: dict[str, str] | None = None,
-        expected_status: int | None = None,
+        expected_status: int | tuple[int, ...] | None = None,
     ) -> Generator[_RegistryCall, Any, dict[str, Any]]:
         import httpx
 
@@ -1704,7 +1765,8 @@ class RegistryClient(AbstractRegistryClient):
             if path == self._adapter.route("register_agent"):
                 error.registration_response = _creation_facts(resp)
             raise error
-        if expected_status is not None and resp.status_code != expected_status:
+        statuses = (expected_status,) if isinstance(expected_status, int) else expected_status
+        if statuses is not None and resp.status_code not in statuses:
             status_error = VerificationError(
                 VerificationCode.RECORD_INVALID,
                 f"Registry request to {path!r} expected HTTP {expected_status}, "

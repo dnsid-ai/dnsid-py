@@ -1826,7 +1826,8 @@ class HttpRequest:
 class AgentRegistrationInput:
     """Unified registration selectors and optional legacy settings.
 
-    Use domain for an exact FQDN, root_domain for an assigned name under an
+    v2 requires domain and public_key_jwk and accepts no idempotency key.
+    On v1, use domain for an exact FQDN, root_domain for an assigned name under an
     active delegated zone, or governance_domain for GI-selected creation.
     domain and root_domain are mutually exclusive. Assigned names require a
     public key; public-key-only input selects the sandbox root. The registry
@@ -1835,7 +1836,7 @@ class AgentRegistrationInput:
     idempotency_key is retained for compatibility; prefer the method argument.
     """
 
-    # Empty for server-assigned managed identities.
+    # v1 permits an empty domain for server-assigned managed identities.
     domain: str = ""
     public_key_jwk: JWK | None = None
     environment: str = ""
@@ -1848,6 +1849,38 @@ class AgentRegistrationInput:
     governance_domain: str = ""
     root_domain: str = ""
     tier: str = ""
+
+
+@dataclass
+class ListAgentsOptions:
+    """Agent-list page size and opaque cursor; zero limit uses the server default."""
+
+    limit: int = 0
+    cursor: str = ""
+
+
+@dataclass
+class AgentListItem:
+    """Registration summary; v2 identifies rows by stream ID, not domain.
+
+    v2 does not supply environment or updated_at; these remain unset.
+    """
+
+    id: str
+    domain: str
+    status: str
+    domain_display: str = ""
+    created_at: datetime.datetime | None = None
+    environment: str = ""
+    updated_at: datetime.datetime | None = None
+
+
+@dataclass
+class AgentListResponse:
+    """Registration page; pass next_cursor unchanged as the next request's cursor."""
+
+    agents: list[AgentListItem] = field(default_factory=list)
+    next_cursor: str = ""
 
 
 @dataclass
