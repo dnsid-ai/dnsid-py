@@ -13,6 +13,7 @@ released. It is excluded from wheels and sdists. No server revision is certified
 for this adapter; ordinary 24-hour registration replay retention is not sufficient.
 """
 
+from ._rotation import RotationResult
 from ._workflow import FoundryIdentity, create
 from .errors import (
     FoundryBusy,
@@ -42,6 +43,7 @@ __all__ = [
     "KeyMismatch",
     "KeyMissing",
     "KeyRevoked",
+    "RotationResult",
     "SigningPaused",
     "TerminalIdentity",
     "UnsupportedAlgorithm",

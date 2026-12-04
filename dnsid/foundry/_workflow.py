@@ -68,6 +68,7 @@ from ..registry_client import (
     _validate_publication_config,
 )
 from ._issuance import IssuanceRegistry, IssuanceStore
+from ._rotation import RotationResult
 from ._signing import ApplicationSigner, WorkflowKeyProvider, provider_call
 from .errors import (
     FoundryDeadline,
@@ -205,9 +206,7 @@ def create(
                         operation["phase"] = "identity-known"
                     if response.challenge_transcript is not None:
                         if response.challenge_transcript.org_id != org:
-                            raise _BindingMismatch(
-                                "Live challenge belongs to another organization"
-                            )
+                            raise _BindingMismatch("Live challenge belongs to another organization")
                         operation["proof"] = {
                             "challenge": response.challenge,
                             "challengeMessage": response.challenge_message,
@@ -286,6 +285,17 @@ class FoundryIdentity:
             self._manager = self._facade.manager(self._operation, self._signer)
         return self._manager
 
+    def rotate(
+        self,
+        *,
+        timeout: float = 600.0,
+        cancelled: threading.Event | None = None,
+    ) -> RotationResult:
+        """Rotate in the configured provider and wait for verified log and ku evidence."""
+        from ._rotation import rotate
+
+        return rotate(self, timeout=timeout, cancelled=cancelled)
+
     def active(
         self,
         *,
@@ -301,6 +311,10 @@ class FoundryIdentity:
                     if not operation:
                         raise FoundryStateError("saved Foundry operation is missing")
                     self._operation = operation
+                    if operation.get("rotation") or operation.get("rotationIntent"):
+                        raise FoundryError(
+                            "rotation is pending; call rotate() to resume", resumable=True
+                        )
                     if operation.get("domain") != self.domain:
                         raise FoundryStateError("saved identity domain changed")
                     facade.bindings(operation, key[1], operation["governanceId"])
@@ -356,7 +370,8 @@ class FoundryIdentity:
                                         raise
                                     raise _BindingMismatch(
                                         "public identity verification failed",
-                                        operation=operation, cause=cause,
+                                        operation=operation,
+                                        cause=cause,
                                     ) from cause
                                 delay = _sleep(delay)
                         state = issuance_store.load_managed_issuance(self.domain)
@@ -552,9 +567,12 @@ class FoundryIdentity:
                 if rejected:
                     rejection_cause = (
                         RegistryRequestError(
-                            "/issuance", saved_rejection["httpStatus"],
+                            "/issuance",
+                            saved_rejection["httpStatus"],
                             saved_rejection["errorCode"],
-                        ) if saved_rejection else cause
+                        )
+                        if saved_rejection
+                        else cause
                     )
                     # Rejection binds local bytes; a verified competing entry can still win.
                     try:
@@ -815,7 +833,9 @@ class _Foundry:
 
     @contextmanager
     def locked_operation(
-        self, key: OperationKey, signer: ApplicationSigner | None = None,
+        self,
+        key: OperationKey,
+        signer: ApplicationSigner | None = None,
     ) -> Iterator[dict[str, Any]]:
         with self.store.lock(key):
             operation = self.store.load(key) or {}
@@ -891,7 +911,7 @@ class _Foundry:
     def manager(
         self,
         operation: dict[str, Any],
-        signer: ApplicationSigner | None = None,
+        signer: KeyProvider | None = None,
     ) -> IdentityManager:
         publication = PublicationConfig(
             **{
@@ -1096,8 +1116,7 @@ def _error(cause: Exception, operation: dict[str, Any]) -> FoundryError:
         "KEY_REVOKED": KeyRevoked,
     }.get(code, FoundryError)
     message = (
-        "use the provider key this identity was created with; "
-        "run one identity per cloud provider"
+        "use the provider key this identity was created with; run one identity per cloud provider"
         if error_type is KeyMismatch
         else "Foundry operation failed; inspect the structured cause and resume facts"
     )
