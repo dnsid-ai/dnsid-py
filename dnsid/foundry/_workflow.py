@@ -150,6 +150,7 @@ def create(
                         schemaVersion=1,
                         phase="creation-pending",
                         registryUrl=key[0],
+                        api="v1",
                         organizationId=org,
                         governanceId=gi,
                         name=name,
@@ -501,6 +502,7 @@ class FoundryIdentity:
             entity_public_key=entity,
             key_provider=WorkflowKeyProvider(facade.provider),
             registry_client=IssuanceRegistry(facade.registry, store),
+            log_registry=facade.deps.log_registry,
             store=store,
             set_activation_blocked=lambda blocked: None,
         )
@@ -635,13 +637,31 @@ class _Foundry:
 
     @property
     def registry_url(self) -> str:
-        return self.registry._base_url
+        return self.registry.registry_config.registry_url
 
     def configure(self) -> None:
         from ..manager import validate_dnsid_config
+        from ..registry_client import _registry_target
 
         if self.config.dnsid.identity is not None:
             raise ArgumentError("Foundry create does not accept ordinary identity selectors")
+        if self._registry is None:
+            if self.config.registry.api == "v2":
+                raise UnsupportedRegistry(
+                    "Foundry create requires the v1 management API",
+                    api="v2", operation_name="create",
+                )
+            self._registry = RegistryClient(
+                self.config.registry.registry_url or None, api=self.config.registry.api,
+                api_key=self._credential, transport_config=self.config.dnsid.transport,
+            )
+        target = _registry_target(self._registry)
+        if target.api != "v1":
+            raise UnsupportedRegistry(
+                "Foundry create requires the v1 management API",
+                api=target.api, operation_name="create",
+            )
+
         validate_dnsid_config(
             self.config.dnsid,
             resolver_injected=self.deps.dns_resolver is not None,
@@ -675,12 +695,6 @@ class _Foundry:
                 self.config.dnsid.transport,
             )
             self.deps.log_registry = self._owned_log_registry
-        if self._registry is None:
-            self._registry = RegistryClient(
-                self.config.registry.registry_url or None,
-                api_key=self._credential,
-                transport_config=self.config.dnsid.transport,
-            )
 
     def onboarding(self) -> tuple[str, str]:
         try:
@@ -688,23 +702,37 @@ class _Foundry:
         except RegistryRequestError as cause:
             if cause.status_code in {404, 405}:
                 raise UnsupportedRegistry(
-                    "registry has no supported onboarding endpoint", cause=cause
+                    "registry has no supported onboarding endpoint", cause=cause,
+                    api=self.registry.registry_config.api,
+                    operation_name="get_organization_onboarding",
                 )
             raise
         except ValidationError as cause:
-            raise UnsupportedRegistry("registry onboarding contract is incomplete", cause=cause)
+            raise UnsupportedRegistry(
+                "registry onboarding contract is incomplete", cause=cause,
+                api=self.registry.registry_config.api,
+                operation_name="get_organization_onboarding",
+            )
         if not isinstance(result, dict) or not (
             isinstance(result.get("org_id"), str)
             and result["org_id"].strip()
             and isinstance(result.get("ek"), dict)
             and "status" in result["ek"]
         ):
-            raise UnsupportedRegistry("registry onboarding contract is incomplete")
+            raise UnsupportedRegistry(
+                "registry onboarding contract is incomplete",
+                api=self.registry.registry_config.api,
+                operation_name="get_organization_onboarding",
+            )
         if "gi" in result and not (
             isinstance(result["gi"], dict)
             and all(member in result["gi"] for member in ("domain", "state", "gate_authorized"))
         ):
-            raise UnsupportedRegistry("registry onboarding contract is incomplete")
+            raise UnsupportedRegistry(
+                "registry onboarding contract is incomplete",
+                api=self.registry.registry_config.api,
+                operation_name="get_organization_onboarding",
+            )
         if "governance_domain" not in result or "gi" not in result:
             raise WorkflowOutcome("organization onboarding is not ready", resumable=True)
         org = result["org_id"]
@@ -712,7 +740,11 @@ class _Foundry:
             gi = normalize_fqdn(result["governance_domain"])
             proof_gi = normalize_fqdn(result["gi"]["domain"])
         except (TypeError, ValidationError) as cause:
-            raise UnsupportedRegistry("registry onboarding has invalid domain fields", cause=cause)
+            raise UnsupportedRegistry(
+                "registry onboarding has invalid domain fields", cause=cause,
+                api=self.registry.registry_config.api,
+                operation_name="get_organization_onboarding",
+            )
         if self.config.foundry.organization_id not in {None, org} or (
             self.config.foundry.governance_id is not None
             and normalize_fqdn(self.config.foundry.governance_id) != gi
@@ -729,6 +761,11 @@ class _Foundry:
 
     def bindings(self, operation: dict[str, Any], org: str, gi: str) -> None:
         validate_operation(operation, (self.registry_url, org, operation["name"]))
+        if operation["api"] != self.registry.registry_config.api:
+            raise UnsupportedRegistry(
+                "saved Foundry registry API differs from the client",
+                api=self.registry.registry_config.api, operation_name="create",
+            )
         if operation["governanceId"] != normalize_fqdn(gi):
             raise _BindingMismatch("saved governance binding differs from onboarding")
         configured = self.config.foundry
@@ -1002,6 +1039,8 @@ class _Foundry:
                 entity_public_key=entity,
                 operational_public_key=initial,
                 idempotency_key=issuance_key(operation["requestId"]),
+                registry_url=operation["registryUrl"],
+                registry_api=operation["api"],
                 entry_bytes=event.data,
                 entry_hash=hashlib.sha256(event.data).hexdigest(),
                 submission=SubmissionResult(

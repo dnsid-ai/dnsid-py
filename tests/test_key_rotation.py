@@ -26,6 +26,7 @@ from dnsid import (
     LogRef,
     PreparedRegistryEvent,
     RegistryClient,
+    RegistryConfig,
     SubmissionResult,
 )
 from dnsid._crypto import ed25519_public_jwk_dict, jwk_from_dict
@@ -97,6 +98,8 @@ class RotationProvider(KeyProvider):
 
 class FakeRotationRegistry:
     """Registry double that prepares a genuine c2sp-tlog KEY_ROTATION envelope."""
+
+    registry_config = RegistryConfig("https://registry.example.com", "v1")
 
     def __init__(self, submit_state: str = "accepted") -> None:
         self.submit_state = submit_state

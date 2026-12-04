@@ -100,6 +100,24 @@ RegistryRequestError(path: str, status_code: int, error_code: str = '') -> None
 
 Build the error for *path* from the status and the registry's error code.
 
+## `UnsupportedRegistry`
+
+```python
+from dnsid import UnsupportedRegistry
+```
+
+*Bases:* `FoundryError`
+
+Non-transient failure carrying the selected api and operation_name.
+
+### `UnsupportedRegistry` constructor
+
+```python
+UnsupportedRegistry(message: str, *, api: str = '', operation_name: str = '', operation: dict[str, Any] | None = None, resumable: bool = False, cause: BaseException | None = None) -> None
+```
+
+Retain the unsupported operation and existing Foundry recovery facts.
+
 ## `LifecycleVerificationError`
 
 ```python

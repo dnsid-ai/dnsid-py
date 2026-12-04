@@ -12,7 +12,14 @@ from ..c2sp_tlog.managed_issuance import (
     issuance_rejected,
 )
 from ..exceptions import RegistryRequestError
-from ..models import JWK, LogRef, PreparedRegistryEvent, SubmissionResult
+from ..models import (
+    JWK,
+    LogRef,
+    PreparedRegistryEvent,
+    RegistryConfig,
+    SubmissionResult,
+    SubmissionSearch,
+)
 from .errors import FoundryStateError
 from .store import FoundryStore, OperationKey
 
@@ -30,6 +37,8 @@ _FIELDS = {
     "terminal_failure": "terminalFailure",
     "complete": "complete",
     "activation_blocked": "activationBlocked",
+    "registry_url": "registryUrl",
+    "registry_api": "registryApi",
 }
 
 
@@ -38,6 +47,11 @@ class IssuanceRegistry:
 
     def __init__(self, registry: ManagedIssuanceRegistry, store: IssuanceStore) -> None:
         self.registry, self.store = registry, store
+
+    @property
+    def registry_config(self) -> RegistryConfig:
+        """Report the wrapped registry's management target."""
+        return self.registry.registry_config
 
     def prepare_issuance(self, domain: str, idempotency_key: str) -> PreparedRegistryEvent:
         self.store.request_error = None
@@ -52,10 +66,15 @@ class IssuanceRegistry:
         domain: str,
         entry_bytes: bytes,
         idempotency_key: str,
+        *,
+        search: SubmissionSearch | None = None,
     ) -> SubmissionResult:
         self.store.request_error = None
         try:
-            result = self.registry.submit_prepared_event(domain, entry_bytes, idempotency_key)
+            result = self.registry.submit_prepared_event(
+                domain, entry_bytes, idempotency_key,
+                **({"search": search} if search is not None else {}),
+            )
         except RegistryRequestError as error:
             self.store.request_error = error
             raise
@@ -91,7 +110,7 @@ class IssuanceStore:
         raw = self.operation.get("issuance")
         if raw is None:
             return None
-        return decode_issuance(raw, domain)
+        return decode_issuance(raw, domain, registry_url=self.operation["registryUrl"])
 
     def persist_managed_issuance(self, state: ManagedIssuanceState) -> None:
         raw = dict(self.operation.get("issuance", {}))
@@ -152,10 +171,14 @@ class IssuanceStore:
         self.store.save(self.key, self.operation)
 
 
-def decode_issuance(raw: dict[str, Any], domain: str) -> ManagedIssuanceState:
-    """Decode portable state without trusting its bindings or signatures."""
+def decode_issuance(
+    raw: dict[str, Any], domain: str, *, registry_url: str,
+) -> ManagedIssuanceState:
+    """Decode state, inheriting legacy v1 target fields from the parent operation."""
     try:
         values = {name: raw[member] for name, member in _FIELDS.items() if member in raw}
+        values.setdefault("registry_api", "v1")
+        values.setdefault("registry_url", registry_url)
         for name in ("entity_public_key", "operational_public_key"):
             values[name] = JWK.from_dict(values[name])
         for name in ("entry_bytes", "prepared_entry_bytes"):

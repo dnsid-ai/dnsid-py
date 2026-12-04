@@ -140,8 +140,53 @@ async with registry_client_from_environment() as registry:
 Reuse the client on one event loop and finish requests before closing it.
 Use `await registry.aclose()` if you do not use `async with`.
 Cancellation cannot undo mutations already accepted by the server; reconcile
-the result and reuse the same request and idempotency key when retrying.
-Manager-level publication and rotation workflows still need a worker.
+the result before retrying. v1 retries use the same request and idempotency key;
+v2 recovery reads registration state first. Manager-level publication and rotation
+workflows, and historical submission confirmation, still need a worker.
+
+### Registry API selection
+
+`RegistryClient()` defaults to the Identity Digital v1 API (`/api/v1`).
+For the open DNSid Server's contract 0.3.0, select v2 and supply its base URL:
+
+```python
+from dnsid import AgentRegistrationInput, RegistryClient
+
+with RegistryClient("https://registry.example", api="v2", api_key=credential) as registry:
+    registration = registry.register_agent(AgentRegistrationInput(
+        domain="agent.example", name="My agent", public_key_jwk=key_provider.signing_key(),
+    ))
+    # Save registration.id, registry_url, registry_api, and publication_config.
+```
+
+Environment loading accepts `DNSID_REGISTRY_API=v2` with `DNSID_REGISTRY_URL`.
+v2 supports registry-managed registration, listing, issuance, rotation, revoke,
+retire, and cancel. Pass the saved `registration.id` to each lifecycle call, including
+`cancel_agent(domain, id)`. A v2 cancel deletes the registration; a retried
+cancel that answers 404 is done. Foundry and product-only operations raise
+`UnsupportedRegistry` before requests or key provisioning.
+
+Use the managed issuance/rotation coordinators to retain completed bytes and
+reconcile queued or indeterminate submissions. v2 sends no idempotency header
+and never retries creation automatically. v2 requires a domain and accepts HTTP 201
+or HTTP 200 for an identical-request replay before ISSUANCE submission. Retain the
+same FQDN, public key JWK (including `kid`), display name, and capabilities URL.
+After ISSUANCE submission, read status instead. Cancellation or name reuse can
+make another POST create a replacement; compare any known stream ID before
+accepting recovery. Without a known ID, replay cannot prove it recovered the original.
+
+`list_agents(ListAgentsOptions(limit=20, cursor=...))` returns `agents` and
+`next_cursor`; the types are exported from `dnsid`. Pass the cursor unchanged.
+v2 rows use stream IDs and omit environment and update time. v2 listing defaults
+to registrations that have not ended, and each page is a fresh query.
+
+For v2 issuance, supply `log_registry`; rotation uses
+`IdentityManagerDependencies.log_registry`. The SDK builds a `SubmissionSearch` of
+the saved stream for every submission and recovery call. Unresolved results keep
+signing paused; search failures remain available as `submission.cause`.
+See [COMPATIBILITY.md](COMPATIBILITY.md#registry-management-apis) for recovery
+rules and the real-server check. Existing v1 users should also read the
+[upgrade notes](COMPATIBILITY.md#upgrading-existing-v1-integrations).
 
 ## Documentation
 

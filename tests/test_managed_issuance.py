@@ -10,7 +10,7 @@ from unittest.mock import DEFAULT, Mock
 
 import pytest
 
-from dnsid import LocalKeyProvider, LogRef, PreparedRegistryEvent, SubmissionResult
+from dnsid import LocalKeyProvider, LogRef, PreparedRegistryEvent, RegistryConfig, SubmissionResult
 from dnsid.c2sp_tlog import (
     C2spSignerRole,
     ManagedIssuanceInProgressError,
@@ -54,6 +54,8 @@ class IssuanceStore:
 
 
 class IssuanceRegistry:
+    registry_config = RegistryConfig("https://registry.example.com", "v1")
+
     def __init__(self, entity, operational, store):
         self.entity = entity
         self.operational = operational

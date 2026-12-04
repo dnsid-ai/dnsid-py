@@ -2,35 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any
-
-from ..exceptions import DNSidError
-
-
-class FoundryError(DNSidError):
-    """A failure with the latest durable facts and explicit resume semantics."""
-
-    category = "workflow"
-
-    def __init__(
-        self,
-        message: str,
-        *,
-        operation: dict[str, Any] | None = None,
-        resumable: bool = False,
-        cause: BaseException | None = None,
-    ) -> None:
-        """Retain non-secret routing facts, not credentials or private keys."""
-        super().__init__(message)
-        facts = operation or {}
-        self.phase = facts.get("phase", "")
-        self.identity_id = facts.get("identityId")
-        self.domain = facts.get("domain")
-        self.registry_status = facts.get("registryStatus")
-        self.resumable = resumable
-        self.status_code = getattr(cause, "status_code", None)
-        self.error_code = getattr(cause, "error_code", "")
-        self.__cause__ = cause
+from ..exceptions import FoundryError as FoundryError
+from ..exceptions import UnsupportedRegistry as UnsupportedRegistry
 
 
 class KeyMissing(FoundryError):
@@ -55,12 +28,6 @@ class SigningPaused(FoundryError):
     """Application signing awaits verified setup or binding recovery."""
 
     category = "signing_paused"
-
-
-class UnsupportedRegistry(FoundryError):
-    """The registry does not serve the Identity Digital onboarding contract."""
-
-    category = "unsupported_registry"
 
 
 class UnsupportedContract(FoundryError):

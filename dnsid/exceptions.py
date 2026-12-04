@@ -28,6 +28,9 @@ class DNSidError(Exception):
     registration_request: dict[str, Any] | None = None
     registration_idempotency_key: str = ""
     registration_response: dict[str, Any] | None = None
+    registration_registry_url: str = ""
+    registration_registry_api: str = ""
+    registration_replaced: bool = False
 
 
 class ParseError(DNSidError):
@@ -47,6 +50,54 @@ class ValidationError(DNSidError):
 
 class ArgumentError(DNSidError):
     """Caller-supplied argument is invalid (wrong format, reserved field override, etc.)."""
+
+
+class FoundryError(DNSidError):
+    """A failure with the latest durable facts and explicit resume semantics."""
+
+    category = "workflow"
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        operation: dict[str, Any] | None = None,
+        resumable: bool = False,
+        cause: BaseException | None = None,
+    ) -> None:
+        """Retain non-secret routing facts, not credentials or private keys."""
+        super().__init__(message)
+        facts = operation or {}
+        self.phase = facts.get("phase", "")
+        self.identity_id = facts.get("identityId")
+        self.domain = facts.get("domain")
+        self.registry_status = facts.get("registryStatus")
+        self.resumable = resumable
+        self.status_code = getattr(cause, "status_code", None)
+        self.error_code = getattr(cause, "error_code", "")
+        self.__cause__ = cause
+
+
+class UnsupportedRegistry(FoundryError):
+    """Non-transient failure carrying the selected api and operation_name."""
+
+    category = "unsupported_registry"
+    transient = False
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        api: str = "",
+        operation_name: str = "",
+        operation: dict[str, Any] | None = None,
+        resumable: bool = False,
+        cause: BaseException | None = None,
+    ) -> None:
+        """Retain the unsupported operation and existing Foundry recovery facts."""
+        super().__init__(message, operation=operation, resumable=resumable, cause=cause)
+        self.api = api
+        self.operation_name = operation_name
 
 
 class NoActiveSigningKeyError(ArgumentError):
