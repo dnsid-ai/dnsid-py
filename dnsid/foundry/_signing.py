@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import inspect
+import threading
 import time
 from collections.abc import Callable
 from typing import Any, TypeVar
@@ -35,12 +36,25 @@ class ApplicationSigner(KeyProvider):
     def __init__(self, provider: KeyProvider, key: JWK) -> None:
         self.provider = provider
         self._key = copy.deepcopy(key)
-        self.paused = True
+        self._lock = threading.RLock()
+        self._paused = True
+
+    @property
+    def paused(self) -> bool:
+        with self._lock:
+            return self._paused
+
+    @paused.setter
+    def paused(self, value: bool) -> None:
+        # Taking the signing lock drains in-flight application signatures before cutover.
+        with self._lock:
+            self._paused = value
 
     def enable(self, key: JWK) -> None:
         """Record a binding checked at setup/recovery, then enable signing."""
-        self._key = copy.deepcopy(key)
-        self.paused = False
+        with self._lock:
+            self._key = copy.deepcopy(key)
+            self._paused = False
 
     def signing_key(self) -> JWK:
         if self.paused:
@@ -48,14 +62,16 @@ class ApplicationSigner(KeyProvider):
         return copy.deepcopy(self._key)
 
     def sign(self, payload: bytes) -> bytes:
-        key = self.signing_key()
-        return self.provider.sign_key(key.kid, payload)
+        with self._lock:
+            key = self.signing_key()
+            return self.provider.sign_key(key.kid, payload)
 
     def sign_key(self, kid: str, payload: bytes) -> bytes:
-        key = self.signing_key()
-        if kid != key.kid:
-            raise SigningPaused("application signing key does not match the enabled binding")
-        return self.provider.sign_key(kid, payload)
+        with self._lock:
+            key = self.signing_key()
+            if kid != key.kid:
+                raise SigningPaused("application signing key does not match the enabled binding")
+            return self.provider.sign_key(kid, payload)
 
     def jwk(self, kid: str) -> JWK:
         key = self.signing_key()

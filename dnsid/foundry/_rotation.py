@@ -143,9 +143,13 @@ def rotate(
                                     **hooks,
                                 )
                             if state.activated and not state.application_signing_paused:
+                                selected = provider.signing_key()
+                                operation["currentPublicKey"] = selected.to_dict()
+                                operation["signingPaused"] = False
                                 operation["lastRotation"] = operation.pop("rotation")
                                 operation.pop("rotationIntent", None)
                                 facade.save(key, operation)
+                                identity._signer.enable(selected)
                                 return RotationResult(True, state.new_kid, state.previous_kid)
                         except ManagedKeyRotationSubmissionError as cause:
                             if not cause.retry_same_bytes:

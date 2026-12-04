@@ -11,16 +11,24 @@ from dnsid._utils import b64url_encode
 from dnsid.c2sp_tlog import C2spChain, prepare_event
 from dnsid.c2sp_tlog.canonical import canonical_bytes
 from dnsid.c2sp_tlog.event_codec import parse_c2sp_event_entry
-from dnsid.foundry import SigningPaused, create
+from dnsid.foundry import FoundryError, SigningPaused, create
 from dnsid.models import KeyRotationEvent
 from tests.test_foundry import LR, saved, setup  # noqa: F401
 
 
-@pytest.mark.parametrize("lag", ["ku", "log", "submission"])
+@pytest.mark.parametrize("lag", ["ku", "log", "submission", "activation-crash"])
 def test_rotation_waits_for_both_public_surfaces(setup, monkeypatch, lag):  # noqa: F811
     server, store, args = setup
     identity = create("billing-agent", **args).active()
     old_key = server.provider.signing_key()
+    if lag == "activation-crash":
+        activate = server.provider.activate
+
+        def interrupted_activate(kid):
+            activate(kid)
+            raise RuntimeError("process stopped after activation")
+
+        monkeypatch.setattr(server.provider, "activate", interrupted_activate)
     old_provider = LocalKeyProvider.generate()
     old_provider.signing_key = lambda: old_key
     server.public_provider = old_provider
@@ -75,6 +83,8 @@ def test_rotation_waits_for_both_public_surfaces(setup, monkeypatch, lag):  # no
     server.submit_prepared_event = submit
 
     def sleep(delay):
+        if lag == "activation-crash":
+            raise RuntimeError("process stopped")
         with pytest.raises(SigningPaused):
             identity.sign(b"paused")
         server.public_provider = SimpleNamespace(
@@ -85,6 +95,13 @@ def test_rotation_waits_for_both_public_surfaces(setup, monkeypatch, lag):  # no
         return delay * 2
 
     monkeypatch.setattr("dnsid.foundry._workflow._sleep", sleep)
+    if lag == "activation-crash":
+        with pytest.raises(FoundryError) as interrupted:
+            identity.rotate()
+        assert str(interrupted.value.__cause__) == "process stopped"
+        identity = create("billing-agent", **args)
+        with pytest.raises(SigningPaused):
+            identity.sign(b"not recovered")
     result = identity.rotate()
     assert result.success and result.old_kid == old_key.kid
     assert result.new_kid != old_key.kid

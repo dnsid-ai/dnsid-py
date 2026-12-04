@@ -261,6 +261,8 @@ class FoundryIdentity:
             operation["phase"] == "complete"
             and operation.get("registryStatus") not in {"REVOKED", "RETIRED"}
             and not operation.get("signingPaused", False)
+            and not operation.get("rotation")
+            and not operation.get("rotationIntent")
         ):
             self._signer.enable(selected)
 
@@ -766,6 +768,17 @@ class _Foundry:
                 "explicit KMS-first creation"
             )
         selected = provider_call(self.provider.signing_key)
+        rotation = operation.get("rotation", {})
+        if (
+            rotation.get("submission", {}).get("state") == "accepted"
+            and rotation.get("domain") == operation.get("domain")
+            and rotation.get("log_reference")
+            == operation.get("publicationConfig", {}).get("logRef")
+            and (selected.kid, selected.thumbprint())
+            == (rotation.get("new_kid"), rotation.get("new_thumbprint"))
+        ):
+            # Reopening remains paused until the coordinator validates and resumes the transaction.
+            return selected
         if operation:
             expected = JWK.from_dict(
                 operation.get("currentPublicKey", operation["initialPublicKey"])
