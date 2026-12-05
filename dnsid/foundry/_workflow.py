@@ -37,6 +37,7 @@ from ..config_loading import (
     _has_trust,
     _log_registry_from_trust,
     _operational_key_provider,
+    _validate_key_source,
     load_environment,
 )
 from ..enums import VerificationCode
@@ -68,6 +69,7 @@ from ..registry_client import (
     _validate_publication_config,
 )
 from ._issuance import IssuanceRegistry, IssuanceStore
+from ._rotation import RotationResult
 from ._signing import ApplicationSigner, WorkflowKeyProvider, provider_call
 from .errors import (
     FoundryDeadline,
@@ -143,6 +145,7 @@ def create(
                 if operation:
                     facade.bindings(operation, org, gi)
                     _registry_outcome(operation)
+                facade.open_provider(operation)
                 selected = facade.signing_key(operation)
                 if not operation:
                     public = _live_key(selected)
@@ -205,9 +208,7 @@ def create(
                         operation["phase"] = "identity-known"
                     if response.challenge_transcript is not None:
                         if response.challenge_transcript.org_id != org:
-                            raise _BindingMismatch(
-                                "Live challenge belongs to another organization"
-                            )
+                            raise _BindingMismatch("Live challenge belongs to another organization")
                         operation["proof"] = {
                             "challenge": response.challenge,
                             "challengeMessage": response.challenge_message,
@@ -262,6 +263,8 @@ class FoundryIdentity:
             operation["phase"] == "complete"
             and operation.get("registryStatus") not in {"REVOKED", "RETIRED"}
             and not operation.get("signingPaused", False)
+            and not operation.get("rotation")
+            and not operation.get("rotationIntent")
         ):
             self._signer.enable(selected)
 
@@ -286,6 +289,22 @@ class FoundryIdentity:
             self._manager = self._facade.manager(self._operation, self._signer)
         return self._manager
 
+    def rotate(
+        self,
+        *,
+        timeout: float = 600.0,
+        cancelled: threading.Event | None = None,
+    ) -> RotationResult:
+        """Rotate after quiescing other handles; wait for verified log and ku evidence.
+
+        Only this handle and its identity_manager() share the pause/drain guard.
+        Other handles and replicas must be quiesced by the operator and reopened
+        after confirmation, because the retained old key is no longer current.
+        """
+        from ._rotation import rotate
+
+        return rotate(self, timeout=timeout, cancelled=cancelled)
+
     def active(
         self,
         *,
@@ -301,6 +320,10 @@ class FoundryIdentity:
                     if not operation:
                         raise FoundryStateError("saved Foundry operation is missing")
                     self._operation = operation
+                    if operation.get("rotation") or operation.get("rotationIntent"):
+                        raise FoundryError(
+                            "rotation is pending; call rotate() to resume", resumable=True
+                        )
                     if operation.get("domain") != self.domain:
                         raise FoundryStateError("saved identity domain changed")
                     facade.bindings(operation, key[1], operation["governanceId"])
@@ -356,7 +379,8 @@ class FoundryIdentity:
                                         raise
                                     raise _BindingMismatch(
                                         "public identity verification failed",
-                                        operation=operation, cause=cause,
+                                        operation=operation,
+                                        cause=cause,
                                     ) from cause
                                 delay = _sleep(delay)
                         state = issuance_store.load_managed_issuance(self.domain)
@@ -552,9 +576,12 @@ class FoundryIdentity:
                 if rejected:
                     rejection_cause = (
                         RegistryRequestError(
-                            "/issuance", saved_rejection["httpStatus"],
+                            "/issuance",
+                            saved_rejection["httpStatus"],
                             saved_rejection["errorCode"],
-                        ) if saved_rejection else cause
+                        )
+                        if saved_rejection
+                        else cause
                     )
                     # Rejection binds local bytes; a verified competing entry can still win.
                     try:
@@ -654,7 +681,9 @@ class _Foundry:
                 raise ArgumentError("Foundry expectations must be nonempty strings")
         if self.config.foundry.governance_id is not None:
             normalize_fqdn(self.config.foundry.governance_id)
-        if self._provider is None:
+        if self._provider is None and self.config.key_source.provider == "aws-kms":
+            _validate_key_source(self.config.key_source)
+        elif self._provider is None:
             try:
                 self._provider = provider_call(
                     _operational_key_provider, self.config.key_source, ""
@@ -741,6 +770,46 @@ class _Foundry:
         if "logTrust" in operation and trust and operation["logTrust"] != trust:
             raise _BindingMismatch("configured log trust differs from the saved operation")
 
+    def open_provider(self, operation: dict[str, Any]) -> None:
+        """Reopen configured AWS lifecycle references before checking the current binding."""
+        if self._provider is not None:
+            return
+        from ..aws_kms_key_provider import AwsKmsKeyState
+
+        raw = operation.get("providerState")
+        state = None
+        if raw is not None:
+            if self.config.key_source.provider != "aws-kms" or operation[
+                "keySource"
+            ] != self.key_source(operation["initialPublicKey"]):
+                raise _BindingMismatch("saved AWS state differs from configured key source")
+            if (
+                not isinstance(raw, dict)
+                or set(raw)
+                != {
+                    "active_key_id",
+                    "retained_key_ids",
+                    "pending_key_ids",
+                }
+                or not isinstance(raw["active_key_id"], str)
+                or not raw["active_key_id"]
+            ):
+                raise FoundryStateError("invalid saved AWS provider state")
+            for member in ("retained_key_ids", "pending_key_ids"):
+                if not isinstance(raw[member], list) or any(
+                    not isinstance(value, str) or not value for value in raw[member]
+                ):
+                    raise FoundryStateError("invalid saved AWS provider key references")
+            state = AwsKmsKeyState(**copy.deepcopy(raw))
+        self._provider = provider_call(
+            _operational_key_provider,
+            self.config.key_source,
+            "",
+            aws_state=state,
+        )
+        if self._provider is None:
+            raise KeyMissing("configured signing key is unavailable")
+
     def signing_key(self, operation: dict[str, Any]) -> JWK:
         if not provider_call(self.provider.list_key_ids):
             raise KeyMissing(
@@ -748,6 +817,17 @@ class _Foundry:
                 "explicit KMS-first creation"
             )
         selected = provider_call(self.provider.signing_key)
+        rotation = operation.get("rotation", {})
+        if (
+            (rotation.get("submission") or {}).get("state") == "accepted"
+            and rotation.get("domain") == operation.get("domain")
+            and rotation.get("log_reference")
+            == operation.get("publicationConfig", {}).get("logRef")
+            and (selected.kid, selected.thumbprint())
+            == (rotation.get("new_kid"), rotation.get("new_thumbprint"))
+        ):
+            # Reopening remains paused until the coordinator validates and resumes the transaction.
+            return selected
         if operation:
             expected = JWK.from_dict(
                 operation.get("currentPublicKey", operation["initialPublicKey"])
@@ -815,7 +895,9 @@ class _Foundry:
 
     @contextmanager
     def locked_operation(
-        self, key: OperationKey, signer: ApplicationSigner | None = None,
+        self,
+        key: OperationKey,
+        signer: ApplicationSigner | None = None,
     ) -> Iterator[dict[str, Any]]:
         with self.store.lock(key):
             operation = self.store.load(key) or {}
@@ -839,6 +921,11 @@ class _Foundry:
 
     def save(self, key: OperationKey, operation: dict[str, Any]) -> None:
         remaining_seconds()
+        if not self._injected_provider:
+            from ..aws_kms_key_provider import AwsKmsKeyProvider
+
+            if isinstance(self.provider, AwsKmsKeyProvider):
+                operation["providerState"] = asdict(self.provider.state_snapshot())
         self.store.save(key, operation)
         remaining_seconds()
 
@@ -891,7 +978,7 @@ class _Foundry:
     def manager(
         self,
         operation: dict[str, Any],
-        signer: ApplicationSigner | None = None,
+        signer: KeyProvider | None = None,
     ) -> IdentityManager:
         publication = PublicationConfig(
             **{
@@ -1096,8 +1183,7 @@ def _error(cause: Exception, operation: dict[str, Any]) -> FoundryError:
         "KEY_REVOKED": KeyRevoked,
     }.get(code, FoundryError)
     message = (
-        "use the provider key this identity was created with; "
-        "run one identity per cloud provider"
+        "use the provider key this identity was created with; run one identity per cloud provider"
         if error_type is KeyMismatch
         else "Foundry operation failed; inspect the structured cause and resume facts"
     )
