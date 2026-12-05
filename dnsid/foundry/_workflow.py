@@ -37,6 +37,7 @@ from ..config_loading import (
     _has_trust,
     _log_registry_from_trust,
     _operational_key_provider,
+    _validate_key_source,
     load_environment,
 )
 from ..enums import VerificationCode
@@ -144,6 +145,7 @@ def create(
                 if operation:
                     facade.bindings(operation, org, gi)
                     _registry_outcome(operation)
+                facade.open_provider(operation)
                 selected = facade.signing_key(operation)
                 if not operation:
                     public = _live_key(selected)
@@ -679,7 +681,9 @@ class _Foundry:
                 raise ArgumentError("Foundry expectations must be nonempty strings")
         if self.config.foundry.governance_id is not None:
             normalize_fqdn(self.config.foundry.governance_id)
-        if self._provider is None:
+        if self._provider is None and self.config.key_source.provider == "aws-kms":
+            _validate_key_source(self.config.key_source)
+        elif self._provider is None:
             try:
                 self._provider = provider_call(
                     _operational_key_provider, self.config.key_source, ""
@@ -765,6 +769,46 @@ class _Foundry:
         trust = self.trust_document()
         if "logTrust" in operation and trust and operation["logTrust"] != trust:
             raise _BindingMismatch("configured log trust differs from the saved operation")
+
+    def open_provider(self, operation: dict[str, Any]) -> None:
+        """Reopen configured AWS lifecycle references before checking the current binding."""
+        if self._provider is not None:
+            return
+        from ..aws_kms_key_provider import AwsKmsKeyState
+
+        raw = operation.get("providerState")
+        state = None
+        if raw is not None:
+            if self.config.key_source.provider != "aws-kms" or operation[
+                "keySource"
+            ] != self.key_source(operation["initialPublicKey"]):
+                raise _BindingMismatch("saved AWS state differs from configured key source")
+            if (
+                not isinstance(raw, dict)
+                or set(raw)
+                != {
+                    "active_key_id",
+                    "retained_key_ids",
+                    "pending_key_ids",
+                }
+                or not isinstance(raw["active_key_id"], str)
+                or not raw["active_key_id"]
+            ):
+                raise FoundryStateError("invalid saved AWS provider state")
+            for member in ("retained_key_ids", "pending_key_ids"):
+                if not isinstance(raw[member], list) or any(
+                    not isinstance(value, str) or not value for value in raw[member]
+                ):
+                    raise FoundryStateError("invalid saved AWS provider key references")
+            state = AwsKmsKeyState(**copy.deepcopy(raw))
+        self._provider = provider_call(
+            _operational_key_provider,
+            self.config.key_source,
+            "",
+            aws_state=state,
+        )
+        if self._provider is None:
+            raise KeyMissing("configured signing key is unavailable")
 
     def signing_key(self, operation: dict[str, Any]) -> JWK:
         if not provider_call(self.provider.list_key_ids):
@@ -877,6 +921,11 @@ class _Foundry:
 
     def save(self, key: OperationKey, operation: dict[str, Any]) -> None:
         remaining_seconds()
+        if not self._injected_provider:
+            from ..aws_kms_key_provider import AwsKmsKeyProvider
+
+            if isinstance(self.provider, AwsKmsKeyProvider):
+                operation["providerState"] = asdict(self.provider.state_snapshot())
         self.store.save(key, operation)
         remaining_seconds()
 

@@ -15,11 +15,12 @@ from ..exceptions import (
     ArgumentError,
     ManagedKeyRotationActivationError,
     ManagedKeyRotationSubmissionError,
+    RegistryRequestError,
     ValidationError,
 )
 from ..models import JWK, KeyRotationResult, LogRef, SubmissionResult
 from ._signing import WorkflowKeyProvider, provider_call
-from .errors import FoundryStateError, UnsupportedContract
+from .errors import FoundryError, FoundryStateError, UnsupportedContract
 
 if TYPE_CHECKING:
     from ..manager import IdentityManager
@@ -93,7 +94,14 @@ def _restore_old_binding(
         operation.update(restored)
         identity._signer.enable(selected)
     except Exception as restore_error:
-        cause.add_note(f"old signing binding could not be restored: {restore_error}")
+        error = FoundryError(
+            "old signing binding could not be restored; retry rotate() after verification recovers",
+            operation=operation,
+            resumable=True,
+            cause=cause,
+        )
+        error.add_note(f"restoration failed: {restore_error}")
+        raise error from cause
 
 
 def rotate(
@@ -193,6 +201,10 @@ def rotate(
                                 if saved_submission and saved_submission.get("state") == "rejected":
                                     _restore_old_binding(identity, operation, manager, cause)
                                 raise
+                        except RegistryRequestError as cause:
+                            if not cause.transient and "rotation" not in operation:
+                                _restore_old_binding(identity, operation, manager, cause)
+                            raise
                         except (
                             ArgumentError,
                             ValidationError,

@@ -27,6 +27,12 @@ not other handles or processes. Use one signing handle per identity, or quiesce
 all other signers before rotating and reopen them after confirmation. A shared
 recovery store serializes workflows; it does not coordinate application signing
 across replicas. Retaining the old key does not keep it current in public ku.
+
+For config-loaded AWS KMS, the store saves canonical active, pending, and retained
+KMS key references after lifecycle changes. Create reopens that state using the
+same configured key source, so keyRef need not be changed after rotation. Back up
+this non-secret recovery state; it does not contain or recreate private keys.
+Injected providers remain responsible for reopening their own lifecycle state.
 Foundry create rejects configuration with ordinary identity fields, including
 ``DNSID_DOMAIN`` and ``DNSID_GOVERNANCE_ID`` environment variables. Set Foundry's
 expected GI through ``foundry.governanceId`` in file/code configuration.

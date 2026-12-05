@@ -12,7 +12,12 @@ from dnsid.c2sp_tlog import C2spChain, prepare_event
 from dnsid.c2sp_tlog.canonical import canonical_bytes
 from dnsid.c2sp_tlog.event_codec import parse_c2sp_event_entry
 from dnsid.enums import VerificationCode
-from dnsid.exceptions import ManagedKeyRotationActivationError, ValidationError, VerificationError
+from dnsid.exceptions import (
+    ManagedKeyRotationActivationError,
+    RegistryRequestError,
+    ValidationError,
+    VerificationError,
+)
 from dnsid.foundry import FoundryError, SigningPaused, create
 from dnsid.models import KeyRotationEvent
 from tests.test_foundry import LR, saved, setup  # noqa: F401
@@ -35,11 +40,43 @@ from tests.test_foundry import LR, saved, setup  # noqa: F401
         "rejected-log-unavailable",
         "activation-permission",
         "activation-key-mismatch",
+        "prepare-denied",
+        "aws-complete",
+        "aws-submission-crash",
     ],
 )
 def test_rotation_waits_for_both_public_surfaces(setup, monkeypatch, lag):  # noqa: F811
     server, store, args = setup
+    if lag.startswith("aws-"):
+        import boto3
+
+        from dnsid.aws_kms_key_provider import AwsKmsConfig, AwsKmsKeyProvider
+        from dnsid.config_loading import KeySource
+        from tests.test_aws_kms_key_provider import FakeKmsFacade
+
+        kms = FakeKmsFacade()
+        initial_ref = "arn:aws:kms:us-east-1:111122223333:key/original"
+        kms.add_ed25519_key(initial_ref)
+        server.provider = AwsKmsKeyProvider.load(
+            kms,
+            AwsKmsConfig(
+                algorithm="ED25519_SHA_512",
+                active_key_id=initial_ref,
+            ),
+        )
+        server.public_provider = server.provider
+        server.reader.verify_bilateral_binding.return_value.initial_operational_thumbprint = (
+            server.provider.signing_key().thumbprint()
+        )
+        args.pop("key_provider")
+        args["config"].key_source = KeySource(provider="aws-kms", key_ref=initial_ref)
+        monkeypatch.setattr(
+            boto3, "Session", lambda **kwargs: SimpleNamespace(client=lambda *a, **kw: None)
+        )
+        monkeypatch.setattr("dnsid.aws_kms_key_provider.BotoKmsFacade", lambda client: kms)
     identity = create("billing-agent", **args).active()
+    if lag.startswith("aws-"):
+        server.provider = identity._facade.provider
     old_key = server.provider.signing_key()
     server.reader.rebuild_history.side_effect = lambda domain: [
         entry.event for entry in server.history
@@ -80,6 +117,8 @@ def test_rotation_waits_for_both_public_surfaces(setup, monkeypatch, lag):  # no
     monkeypatch.setattr(server.provider, "generate_key", generate_key)
 
     def prepare(domain, request, idempotency_key):
+        if lag == "prepare-denied":
+            raise RegistryRequestError("/prepare", 403, "FORBIDDEN")
         event = KeyRotationEvent(
             domain=domain,
             previous_kid=old_key.kid,
@@ -105,7 +144,7 @@ def test_rotation_waits_for_both_public_surfaces(setup, monkeypatch, lag):  # no
     def submit(domain, data, idempotency_key):
         event = parse_c2sp_event_entry(data)
         calls.append((data, idempotency_key))
-        if lag == "submission-crash" and len(calls) == 1:
+        if lag in {"submission-crash", "aws-submission-crash"} and len(calls) == 1:
             raise SystemExit("process stopped during submission")
         server.rotation = SimpleNamespace(index=1, data=data, event=event)
         if lag == "activation-key-mismatch":
@@ -158,17 +197,29 @@ def test_rotation_waits_for_both_public_surfaces(setup, monkeypatch, lag):  # no
         identity = create("billing-agent", **args)
         with pytest.raises(SigningPaused):
             identity.sign(b"not recovered")
-    if lag in {"submission-crash", "pending-crash"}:
+    if lag in {"submission-crash", "pending-crash", "aws-submission-crash"}:
         with pytest.raises(SystemExit, match="process stopped"):
             identity.rotate()
         submission = saved(store)["rotation"]["submission"]
-        if lag == "submission-crash":
+        if lag in {"submission-crash", "aws-submission-crash"}:
             assert submission is None
         else:
             assert submission["state"] == "pending"
+        with pytest.raises(FoundryError, match="rotation is pending"):
+            identity.active()
+        with store.lock(identity._key):
+            document = store.load(identity._key)
+            document["signingPaused"] = False
+            store.save(identity._key, document)
+        previous_provider = server.provider
         identity = create("billing-agent", **args)
+        if lag.startswith("aws-"):
+            server.provider = identity._facade.provider
+            assert server.provider is not previous_provider
         with pytest.raises(SigningPaused):
             identity.sign(b"not recovered")
+        with pytest.raises(FoundryError, match="rotation is pending"):
+            identity.active()
     if lag in {"activation-permission", "activation-key-mismatch"}:
         with pytest.raises(FoundryError) as failed:
             identity.rotate()
@@ -179,7 +230,7 @@ def test_rotation_waits_for_both_public_surfaces(setup, monkeypatch, lag):  # no
         with pytest.raises(SigningPaused):
             identity.sign(b"local activation failed")
         return
-    if lag in {"rejected", "algorithm-mismatch", "invalid-preparation"}:
+    if lag in {"rejected", "algorithm-mismatch", "invalid-preparation", "prepare-denied"}:
         with pytest.raises(FoundryError):
             identity.rotate()
         document = saved(store)
@@ -193,8 +244,10 @@ def test_rotation_waits_for_both_public_surfaces(setup, monkeypatch, lag):  # no
         identity.active()
         return
     if lag in {"invalid-acceptance", "rejected-changed-key", "rejected-log-unavailable"}:
-        with pytest.raises(FoundryError):
+        with pytest.raises(FoundryError) as failed_restore:
             identity.rotate()
+        if lag in {"rejected-changed-key", "rejected-log-unavailable"}:
+            assert failed_restore.value.resumable
         document = saved(store)
         assert document["signingPaused"] and document["rotation"]
         with pytest.raises(SigningPaused):
@@ -208,7 +261,13 @@ def test_rotation_waits_for_both_public_surfaces(setup, monkeypatch, lag):  # no
     assert server.provider.jwk(result.old_kid) == old_key
     assert saved(store)["currentPublicKey"]["kid"] == result.new_kid
     assert identity.sign(b"ready")
-    assert create("billing-agent", **args).sign(b"reopened")
+    reopened = create("billing-agent", **args)
+    assert reopened.sign(b"reopened")
+    if lag.startswith("aws-"):
+        assert reopened._facade.provider is not server.provider
+        assert reopened._facade.provider.signing_key().kid == result.new_kid
+        assert saved(store)["providerState"]["active_key_id"] != initial_ref
+        assert kms._counter == 1
 
 
 def test_rotation_before_active_does_not_generate(setup, monkeypatch):  # noqa: F811
