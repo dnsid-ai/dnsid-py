@@ -203,9 +203,10 @@ def rotate(
                             if "rotation" not in operation:
                                 _restore_old_binding(identity, operation, manager, cause)
                             raise
-                        except ManagedKeyRotationActivationError:
-                            # Acceptance alone is insufficient: ku and verified inclusion may lag.
-                            pass
+                        except ManagedKeyRotationActivationError as cause:
+                            # Local failures need operator action, not visibility polling.
+                            if not cause.retry_publication:
+                                raise
                         delay = _sleep(delay)
     except Exception as cause:
         error = _error(cause, operation)

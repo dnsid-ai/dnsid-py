@@ -12,7 +12,7 @@ from dnsid.c2sp_tlog import C2spChain, prepare_event
 from dnsid.c2sp_tlog.canonical import canonical_bytes
 from dnsid.c2sp_tlog.event_codec import parse_c2sp_event_entry
 from dnsid.enums import VerificationCode
-from dnsid.exceptions import VerificationError
+from dnsid.exceptions import ManagedKeyRotationActivationError, ValidationError, VerificationError
 from dnsid.foundry import FoundryError, SigningPaused, create
 from dnsid.models import KeyRotationEvent
 from tests.test_foundry import LR, saved, setup  # noqa: F401
@@ -33,6 +33,8 @@ from tests.test_foundry import LR, saved, setup  # noqa: F401
         "invalid-acceptance",
         "rejected-changed-key",
         "rejected-log-unavailable",
+        "activation-permission",
+        "activation-key-mismatch",
     ],
 )
 def test_rotation_waits_for_both_public_surfaces(setup, monkeypatch, lag):  # noqa: F811
@@ -50,6 +52,12 @@ def test_rotation_waits_for_both_public_surfaces(setup, monkeypatch, lag):  # no
             "log unavailable",
             transient=True,
         )
+    if lag == "activation-permission":
+
+        def denied_activate(kid):
+            raise PermissionError("provider activation denied")
+
+        monkeypatch.setattr(server.provider, "activate", denied_activate)
     if lag == "activation-crash":
         activate = server.provider.activate
 
@@ -100,6 +108,12 @@ def test_rotation_waits_for_both_public_surfaces(setup, monkeypatch, lag):  # no
         if lag == "submission-crash" and len(calls) == 1:
             raise SystemExit("process stopped during submission")
         server.rotation = SimpleNamespace(index=1, data=data, event=event)
+        if lag == "activation-key-mismatch":
+            other = LocalKeyProvider.generate().signing_key()
+            jwk = server.provider.jwk
+            monkeypatch.setattr(
+                server.provider, "jwk", lambda kid: other if kid == old_key.kid else jwk(kid)
+            )
         if lag in {"rejected", "rejected-log-unavailable"}:
             return SubmissionResult("rejected", error_code="TLOG_INVALID_ENTRY")
         if lag != "ku":
@@ -120,6 +134,8 @@ def test_rotation_waits_for_both_public_surfaces(setup, monkeypatch, lag):  # no
     server.submit_prepared_event = submit
 
     def sleep(delay):
+        if lag in {"activation-permission", "activation-key-mismatch"}:
+            pytest.fail("permanent local activation errors must not enter publication polling")
         if lag == "pending-crash":
             raise SystemExit("process stopped with pending submission")
         if lag == "activation-crash":
@@ -137,7 +153,8 @@ def test_rotation_waits_for_both_public_surfaces(setup, monkeypatch, lag):  # no
     if lag == "activation-crash":
         with pytest.raises(FoundryError) as interrupted:
             identity.rotate()
-        assert str(interrupted.value.__cause__) == "process stopped"
+        assert isinstance(interrupted.value.__cause__, ManagedKeyRotationActivationError)
+        assert str(interrupted.value.__cause__.__cause__) == "process stopped after activation"
         identity = create("billing-agent", **args)
         with pytest.raises(SigningPaused):
             identity.sign(b"not recovered")
@@ -152,6 +169,16 @@ def test_rotation_waits_for_both_public_surfaces(setup, monkeypatch, lag):  # no
         identity = create("billing-agent", **args)
         with pytest.raises(SigningPaused):
             identity.sign(b"not recovered")
+    if lag in {"activation-permission", "activation-key-mismatch"}:
+        with pytest.raises(FoundryError) as failed:
+            identity.rotate()
+        assert isinstance(failed.value.__cause__, ManagedKeyRotationActivationError)
+        expected = PermissionError if lag == "activation-permission" else ValidationError
+        assert isinstance(failed.value.__cause__.__cause__, expected)
+        assert saved(store)["rotation"]["submission"]["state"] == "accepted"
+        with pytest.raises(SigningPaused):
+            identity.sign(b"local activation failed")
+        return
     if lag in {"rejected", "algorithm-mismatch", "invalid-preparation"}:
         with pytest.raises(FoundryError):
             identity.rotate()

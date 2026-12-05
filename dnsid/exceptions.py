@@ -77,18 +77,20 @@ class ManagedKeyRotationSubmissionError(DNSidError):
 
 
 class ManagedKeyRotationActivationError(DNSidError):
-    """Accepted managed rotation has incomplete local reconciliation."""
+    """Accepted rotation is incomplete; only retry_publication permits visibility polling."""
 
     def __init__(
         self,
         message: str,
         rotation: KeyRotationResult,
         *,
+        retry_publication: bool = False,
         cause: BaseException | None = None,
     ) -> None:
-        """Initialize an activation, pause-release, or persistence failure."""
+        """Initialize a local failure or an explicitly retryable publication observation."""
         super().__init__(message)
         self.rotation = rotation
+        self.retry_publication = retry_publication
         if cause is not None:
             self.__cause__ = cause
 
