@@ -16,7 +16,9 @@ from dnsid.models import KeyRotationEvent
 from tests.test_foundry import LR, saved, setup  # noqa: F401
 
 
-@pytest.mark.parametrize("lag", ["ku", "log", "submission", "activation-crash"])
+@pytest.mark.parametrize(
+    "lag", ["ku", "log", "submission", "activation-crash", "submission-crash", "pending-crash"]
+)
 def test_rotation_waits_for_both_public_surfaces(setup, monkeypatch, lag):  # noqa: F811
     server, store, args = setup
     identity = create("billing-agent", **args).active()
@@ -66,13 +68,15 @@ def test_rotation_waits_for_both_public_surfaces(setup, monkeypatch, lag):  # no
     def submit(domain, data, idempotency_key):
         event = parse_c2sp_event_entry(data)
         calls.append((data, idempotency_key))
+        if lag == "submission-crash" and len(calls) == 1:
+            raise SystemExit("process stopped during submission")
         server.rotation = SimpleNamespace(index=1, data=data, event=event)
         if lag != "ku":
             server.public_provider = SimpleNamespace(signing_key=lambda: event.new_public_key)
         if lag != "log" and len(server.history) == 1:
             server.history.append(server.rotation)
         return SubmissionResult(
-            "pending" if lag == "submission" and len(calls) == 1 else "accepted",
+            "pending" if lag in {"submission", "pending-crash"} and len(calls) == 1 else "accepted",
             hashlib.sha256(data).hexdigest(),
             1,
             LogRef.parse(f"{LR}@1"),
@@ -83,6 +87,8 @@ def test_rotation_waits_for_both_public_surfaces(setup, monkeypatch, lag):  # no
     server.submit_prepared_event = submit
 
     def sleep(delay):
+        if lag == "pending-crash":
+            raise SystemExit("process stopped with pending submission")
         if lag == "activation-crash":
             raise RuntimeError("process stopped")
         with pytest.raises(SigningPaused):
@@ -99,6 +105,17 @@ def test_rotation_waits_for_both_public_surfaces(setup, monkeypatch, lag):  # no
         with pytest.raises(FoundryError) as interrupted:
             identity.rotate()
         assert str(interrupted.value.__cause__) == "process stopped"
+        identity = create("billing-agent", **args)
+        with pytest.raises(SigningPaused):
+            identity.sign(b"not recovered")
+    if lag in {"submission-crash", "pending-crash"}:
+        with pytest.raises(SystemExit, match="process stopped"):
+            identity.rotate()
+        submission = saved(store)["rotation"]["submission"]
+        if lag == "submission-crash":
+            assert submission is None
+        else:
+            assert submission["state"] == "pending"
         identity = create("billing-agent", **args)
         with pytest.raises(SigningPaused):
             identity.sign(b"not recovered")

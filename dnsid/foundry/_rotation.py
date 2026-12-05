@@ -126,21 +126,19 @@ def rotate(
                     while True:
                         remaining_seconds()
                         try:
-                            hooks = dict(
-                                persist_rotation=persist,
-                                set_application_signing_paused=pause,
-                            )
                             if "rotation" in operation:
                                 state = manager.resume_key_rotation(
                                     facade.registry,
                                     decode_rotation(operation["rotation"]),
-                                    **hooks,
+                                    persist_rotation=persist,
+                                    set_application_signing_paused=pause,
                                 )
                             else:
                                 state = manager.rotate_operational_key(
                                     facade.registry,
                                     idempotency_key=intent["id"],
-                                    **hooks,
+                                    persist_rotation=persist,
+                                    set_application_signing_paused=pause,
                                 )
                             if state.activated and not state.application_signing_paused:
                                 selected = provider.signing_key()

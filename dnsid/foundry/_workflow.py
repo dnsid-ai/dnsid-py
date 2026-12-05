@@ -770,7 +770,7 @@ class _Foundry:
         selected = provider_call(self.provider.signing_key)
         rotation = operation.get("rotation", {})
         if (
-            rotation.get("submission", {}).get("state") == "accepted"
+            (rotation.get("submission") or {}).get("state") == "accepted"
             and rotation.get("domain") == operation.get("domain")
             and rotation.get("log_reference")
             == operation.get("publicationConfig", {}).get("logRef")
