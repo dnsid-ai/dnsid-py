@@ -293,7 +293,12 @@ class FoundryIdentity:
         timeout: float = 600.0,
         cancelled: threading.Event | None = None,
     ) -> RotationResult:
-        """Rotate in the configured provider and wait for verified log and ku evidence."""
+        """Rotate after quiescing other handles; wait for verified log and ku evidence.
+
+        Only this handle and its identity_manager() share the pause/drain guard.
+        Other handles and replicas must be quiesced by the operator and reopened
+        after confirmation, because the retained old key is no longer current.
+        """
         from ._rotation import rotate
 
         return rotate(self, timeout=timeout, cancelled=cancelled)

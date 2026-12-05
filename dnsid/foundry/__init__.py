@@ -15,8 +15,18 @@ disablement; this method never disables or destroys a cloud key.
 Submission and visibility checks back off from one to fifteen seconds under the
 whole-call deadline. Interrupted rotation keeps signing paused and saves the
 pending key, exact signed bytes, and idempotency key. Reopen with create and call
-rotate again to resume. Active refuses to bypass pending rotation. Preserve both
-the Foundry recovery store and the provider's key state.
+rotate again to resume. Active refuses to bypass pending rotation. A definitive
+rejection or pre-submission validation failure restores signing only after fresh
+public verification confirms the old provider key is still current and ACTIVE.
+Failed state is archived; an accepted or uncertain submission is never abandoned.
+If that verification is unavailable, signing stays paused and the failure is kept
+for a later retry. Preserve both the Foundry store and the provider's key state.
+
+The pause and drain cover this handle and profiles using its identity_manager(),
+not other handles or processes. Use one signing handle per identity, or quiesce
+all other signers before rotating and reopen them after confirmation. A shared
+recovery store serializes workflows; it does not coordinate application signing
+across replicas. Retaining the old key does not keep it current in public ku.
 Foundry create rejects configuration with ordinary identity fields, including
 ``DNSID_DOMAIN`` and ``DNSID_GOVERNANCE_ID`` environment variables. Set Foundry's
 expected GI through ``foundry.governanceId`` in file/code configuration.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import threading
 import uuid
 from dataclasses import dataclass, fields
@@ -9,12 +10,19 @@ from typing import TYPE_CHECKING, Any
 
 from .._utils import b64url_decode_strict, b64url_encode
 from .._verification_budget import remaining_seconds, verification_budget
-from ..exceptions import ManagedKeyRotationActivationError, ManagedKeyRotationSubmissionError
+from ..c2sp_tlog.errors import C2spTlogParseError, C2spTlogVerificationError
+from ..exceptions import (
+    ArgumentError,
+    ManagedKeyRotationActivationError,
+    ManagedKeyRotationSubmissionError,
+    ValidationError,
+)
 from ..models import JWK, KeyRotationResult, LogRef, SubmissionResult
 from ._signing import WorkflowKeyProvider, provider_call
 from .errors import FoundryStateError, UnsupportedContract
 
 if TYPE_CHECKING:
+    from ..manager import IdentityManager
     from ._workflow import FoundryIdentity
 
 
@@ -59,6 +67,35 @@ def decode_rotation(raw: dict[str, Any]) -> KeyRotationResult:
     return KeyRotationResult(**values)
 
 
+def _restore_old_binding(
+    identity: FoundryIdentity,
+    operation: dict[str, Any],
+    manager: IdentityManager,
+    cause: Exception,
+) -> None:
+    """Abandon only a definitive failure, and only while the old binding is still public."""
+    try:
+        selected = provider_call(identity._facade.provider.signing_key)
+        expected = JWK.from_dict(operation.get("currentPublicKey", operation["initialPublicKey"]))
+        if (selected.kid, selected.thumbprint()) != (expected.kid, expected.thumbprint()):
+            raise FoundryStateError("cannot restore a changed provider key")
+        observed = manager.verify_local_publication()
+        identity._facade.check_public(operation, observed, selected)
+        if manager.verify_log_evidence(observed).logged_state != "ACTIVE":
+            raise FoundryStateError("cannot restore a terminal lifecycle")
+        restored = copy.deepcopy(operation)
+        if "rotation" in restored:
+            restored["lastRotation"] = restored.pop("rotation")
+        restored["lastRotationIntent"] = restored.pop("rotationIntent")
+        restored["signingPaused"] = False
+        identity._facade.save(identity._key, restored)
+        operation.clear()
+        operation.update(restored)
+        identity._signer.enable(selected)
+    except Exception as restore_error:
+        cause.add_note(f"old signing binding could not be restored: {restore_error}")
+
+
 def rotate(
     identity: FoundryIdentity,
     *,
@@ -82,7 +119,7 @@ def rotate(
                 _registry_outcome(operation)
                 if "rotation" not in operation:
                     facade.signing_key(operation)
-                identity._signer.paused = True
+                identity._signer.pause_and_drain()
                 operation["signingPaused"] = True
                 intent = operation.setdefault("rotationIntent", {"id": str(uuid.uuid4())})
                 facade.save(key, operation)
@@ -117,7 +154,7 @@ def rotate(
                         operation["currentPublicKey"] = selected.to_dict()
                     facade.save(key, operation)
                     if paused:
-                        identity._signer.paused = True
+                        identity._signer.pause_and_drain()
                     else:
                         identity._signer.enable(selected)
 
@@ -151,7 +188,21 @@ def rotate(
                                 return RotationResult(True, state.new_kid, state.previous_kid)
                         except ManagedKeyRotationSubmissionError as cause:
                             if not cause.retry_same_bytes:
+                                # Invalid or indeterminate receipts are not proof of rejection.
+                                saved_submission = operation.get("rotation", {}).get("submission")
+                                if saved_submission and saved_submission.get("state") == "rejected":
+                                    _restore_old_binding(identity, operation, manager, cause)
                                 raise
+                        except (
+                            ArgumentError,
+                            ValidationError,
+                            C2spTlogParseError,
+                            C2spTlogVerificationError,
+                        ) as cause:
+                            # Completed bytes are saved before any submission can be attempted.
+                            if "rotation" not in operation:
+                                _restore_old_binding(identity, operation, manager, cause)
+                            raise
                         except ManagedKeyRotationActivationError:
                             # Acceptance alone is insufficient: ku and verified inclusion may lag.
                             pass

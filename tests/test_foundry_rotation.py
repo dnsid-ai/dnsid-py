@@ -11,18 +11,45 @@ from dnsid._utils import b64url_encode
 from dnsid.c2sp_tlog import C2spChain, prepare_event
 from dnsid.c2sp_tlog.canonical import canonical_bytes
 from dnsid.c2sp_tlog.event_codec import parse_c2sp_event_entry
+from dnsid.enums import VerificationCode
+from dnsid.exceptions import VerificationError
 from dnsid.foundry import FoundryError, SigningPaused, create
 from dnsid.models import KeyRotationEvent
 from tests.test_foundry import LR, saved, setup  # noqa: F401
 
 
 @pytest.mark.parametrize(
-    "lag", ["ku", "log", "submission", "activation-crash", "submission-crash", "pending-crash"]
+    "lag",
+    [
+        "ku",
+        "log",
+        "submission",
+        "activation-crash",
+        "submission-crash",
+        "pending-crash",
+        "rejected",
+        "algorithm-mismatch",
+        "invalid-preparation",
+        "invalid-acceptance",
+        "rejected-changed-key",
+        "rejected-log-unavailable",
+    ],
 )
 def test_rotation_waits_for_both_public_surfaces(setup, monkeypatch, lag):  # noqa: F811
     server, store, args = setup
     identity = create("billing-agent", **args).active()
     old_key = server.provider.signing_key()
+    server.reader.rebuild_history.side_effect = lambda domain: [
+        entry.event for entry in server.history
+    ]
+    if lag == "algorithm-mismatch":
+        monkeypatch.setattr(server.provider, "generation_algorithm", lambda: "ES256")
+    if lag == "rejected-log-unavailable":
+        server.reader.verify_non_revocation.side_effect = VerificationError(
+            VerificationCode.LOG_ERROR,
+            "log unavailable",
+            transient=True,
+        )
     if lag == "activation-crash":
         activate = server.provider.activate
 
@@ -63,6 +90,8 @@ def test_rotation_waits_for_both_public_surfaces(setup, monkeypatch, lag):  # no
                 previous_state_hash=b64url_encode(bytes(32)),
             ),
         )
+        if lag == "invalid-preparation":
+            prepared.envelope["fqdn"] = "other.example"
         return PreparedRegistryEvent(canonical_bytes(prepared.envelope))
 
     def submit(domain, data, idempotency_key):
@@ -71,13 +100,17 @@ def test_rotation_waits_for_both_public_surfaces(setup, monkeypatch, lag):  # no
         if lag == "submission-crash" and len(calls) == 1:
             raise SystemExit("process stopped during submission")
         server.rotation = SimpleNamespace(index=1, data=data, event=event)
+        if lag in {"rejected", "rejected-log-unavailable"}:
+            return SubmissionResult("rejected", error_code="TLOG_INVALID_ENTRY")
         if lag != "ku":
             server.public_provider = SimpleNamespace(signing_key=lambda: event.new_public_key)
         if lag != "log" and len(server.history) == 1:
             server.history.append(server.rotation)
+        if lag == "rejected-changed-key":
+            return SubmissionResult("rejected", error_code="TLOG_INVALID_ENTRY")
         return SubmissionResult(
             "pending" if lag in {"submission", "pending-crash"} and len(calls) == 1 else "accepted",
-            hashlib.sha256(data).hexdigest(),
+            "0" * 64 if lag == "invalid-acceptance" else hashlib.sha256(data).hexdigest(),
             1,
             LogRef.parse(f"{LR}@1"),
             event.new_kid,
@@ -119,6 +152,27 @@ def test_rotation_waits_for_both_public_surfaces(setup, monkeypatch, lag):  # no
         identity = create("billing-agent", **args)
         with pytest.raises(SigningPaused):
             identity.sign(b"not recovered")
+    if lag in {"rejected", "algorithm-mismatch", "invalid-preparation"}:
+        with pytest.raises(FoundryError):
+            identity.rotate()
+        document = saved(store)
+        assert not document["signingPaused"]
+        assert "rotation" not in document and "rotationIntent" not in document
+        assert document["lastRotationIntent"]["id"]
+        if lag == "rejected":
+            assert document["lastRotation"]["submission"]["state"] == "rejected"
+        assert identity.sign(b"old key still active")
+        assert create("billing-agent", **args).sign(b"reopened")
+        identity.active()
+        return
+    if lag in {"invalid-acceptance", "rejected-changed-key", "rejected-log-unavailable"}:
+        with pytest.raises(FoundryError):
+            identity.rotate()
+        document = saved(store)
+        assert document["signingPaused"] and document["rotation"]
+        with pytest.raises(SigningPaused):
+            identity.sign(b"unsafe to restore")
+        return
     result = identity.rotate()
     assert result.success and result.old_kid == old_key.kid
     assert result.new_kid != old_key.kid
