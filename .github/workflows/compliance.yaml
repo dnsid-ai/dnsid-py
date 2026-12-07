@@ -7,6 +7,7 @@ jobs:
     permissions:
       contents: read
       issues: write # Post compliance results.
+      packages: read # The registry interop job pulls the internal v2 server image.
     # The private compliance harness is not available to fork pull requests.
     if: github.event.pull_request.head.repo.full_name == github.repository
     uses: dnsid-ai/dnsid-sdk-compliance/.github/workflows/sdk-compliance.yaml@939d24133ea020497957f0f550e895fe8d90f4e2 # main

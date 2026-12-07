@@ -86,86 +86,21 @@ Publication waiting requires `READY` (v1) or `ACTIVE` (v2), plus DNS publication
 Rotation accepts append-before-publication
 and still verifies public evidence before local activation.
 
-The opt-in integration check targets [Open DNSid Server](https://github.com/dnsid-ai/server)
-at commit `ccc35be53e8caf2dd1bc1a835b758e5b3331ad24`, whose
-[OpenAPI contract is `0.3.0`](https://github.com/dnsid-ai/server/blob/ccc35be53e8caf2dd1bc1a835b758e5b3331ad24/api/openapi.yaml).
+v2 support targets the Open DNSid Server
+[OpenAPI contract `0.3.0`](https://github.com/dnsid-ai/server/blob/ccc35be53e8caf2dd1bc1a835b758e5b3331ad24/api/openapi.yaml).
 API selection does not negotiate compatibility with later contracts.
-Run these commands from this SDK checkout:
+Live v1 and v2 registry checks run in
+[dnsid-sdk-compliance](https://github.com/dnsid-ai/dnsid-sdk-compliance)
+(`make registry-interop`), shared with the Go and TypeScript SDKs. They use real
+DNS and TLS against registry images.
 
-```sh
-server_dir="$(mktemp -d)"
-git clone https://github.com/dnsid-ai/server.git "$server_dir"
-git -C "$server_dir" checkout ccc35be53e8caf2dd1bc1a835b758e5b3331ad24
-make -C "$server_dir" build
-DNSID_SERVER_BIN="$server_dir/bin/dnsid-server" uv run pytest -q tests/test_registry_v2_server.py
-```
-
-The check starts an isolated server and verifies real signed records, checkpoints,
-and lifecycle history. Testnet fetch adapters route advertised HTTPS URLs to its
-loopback HTTP listener and read its zone files. It does not test TLS or DNS transport.
-
-### Local registry compatibility checks
-
-The additional checks use these revisions:
-
-| Component | Revision |
-|---|---|
-| v1 server (`Identity-Digital/dnsid`) | `721b7a796c43ff55caf050c9c7f55c356db84cc0` |
-| v2 server (`dnsid-ai/server`) | `ccc35be53e8caf2dd1bc1a835b758e5b3331ad24` |
-| Pre-registry Python SDK | `34d54e0d6256a25e341437b3697656413889a039` |
-
-The commands below require local server checkouts with these revisions available,
-Go, and uv. Run from this SDK source checkout. They build archived sources and
-use temporary directories; they do not change existing server state or identities.
-
-```sh
-sdk="$PWD"
-work="$(mktemp -d)"
-mkdir "$work/v1" "$work/v2" "$work/baseline"
-git -C "$HOME/dnsid" archive 721b7a796c43ff55caf050c9c7f55c356db84cc0 | tar -x -C "$work/v1"
-git -C "$HOME/server" archive ccc35be53e8caf2dd1bc1a835b758e5b3331ad24 | tar -x -C "$work/v2"
-go -C "$work/v1" build -o "$work/local-registry" ./cmd/local-registry
-go -C "$work/v2" build -o "$work/dnsid-server" ./cmd/dnsid-server
-export DNSID_V1_SERVER_BIN="$work/local-registry"
-export DNSID_SERVER_BIN="$work/dnsid-server"
-uv sync --locked --extra dev
-python="$(uv run --no-sync python -c 'import sys; print(sys.executable)')"
-
-# Run the same v1 workflow against the old SDK, without its nonexistent API selector.
-git archive 34d54e0d6256a25e341437b3697656413889a039 | tar -x -C "$work/baseline"
-cp tests/_registry_server.py tests/test_registry_v1_server.py tests/_registry_legacy_export.py "$work/baseline/tests/"
-(cd "$work/baseline" && DNSID_PRE_REGISTRY_BASELINE=1 "$python" -m pytest -q tests/test_registry_v1_server.py)
-
-# Generate actual old-SDK records using its existing test doubles.
-(cd "$work/baseline" && "$python" -m tests._registry_legacy_export "$work/legacy")
-export DNSID_LEGACY_FIXTURES="$work/legacy"
-cd "$sdk"
-"$python" -m pytest -q tests/test_registry_v1_server.py tests/test_registry_v2_server.py tests/test_registry_server_contract.py tests/test_registry_legacy_upgrade.py
-```
-
-The v1 workflow covers omitted and explicit API selection, issuance, public
-publication verification, signing before and after rotation, retirement replay,
-revocation, and async registration/status/cancellation. Both servers have sync
-and async replay/listing/pagination and wrong-API checks. The v2 workflow also
-checks saved-stream recovery after later lifecycle entries and name reuse.
-The old SDK baseline intentionally skips the explicit API selector it does not expose.
-
-Legacy issuance, rotation, and pending/completed Foundry records come from the
-old SDK, with generated test keys. Their recovery tests use registry and public
-evidence doubles, not either real server. Foundry remains source-only. Delete
-`$work` after inspection; its recovery fixtures contain temporary private keys.
-
-These checks do not establish real DNS/TLS transport, production authentication,
-production persistence/workflows, installed-package behavior, or full v1 Live
-publication. Async real-server coverage does not include the full managed
-issuance/rotation workflow. Server checks and legacy recovery skip unless their
-respective environment variables are set. No server CI job is wired yet; it
-requires cross-repository read access. A skip is not compatibility evidence.
-
-Validation against the revisions above: the old-SDK v1 baseline passed (one
-intentional selector skip); the current full suite passed with all three opt-in
-variables set (`3394 passed`, no skips). Ruff and mypy also passed. These results
-apply to the transport-substituted and mock-backed boundaries described above.
+`tests/test_registry_legacy_upgrade.py` resumes issuance, rotation, and
+pending/completed Foundry records written by the pre-registry SDK
+(`34d54e0d6256a25e341437b3697656413889a039`). The records in
+`tests/vectors/legacy-registry-records.json` came from
+`tests/_registry_legacy_export.py`, run in an archive of that commit; their keys
+are disposable test keys. The recovery tests use registry and public-evidence
+doubles.
 
 ### Upgrading existing v1 integrations
 

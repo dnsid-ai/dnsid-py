@@ -1,9 +1,12 @@
-"""Resume pre-registry SDK records; see COMPATIBILITY.md for generation commands."""
+"""Resume records written by the pre-registry SDK (34d54e0) with the current SDK.
+
+vectors/legacy-registry-records.json came from tests/_registry_legacy_export.py,
+run in an archive of that commit; its private keys are disposable test keys.
+"""
 
 import base64
 import datetime
 import json
-import os
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -38,10 +41,7 @@ def decode(value):
 
 @pytest.fixture
 def records():
-    directory = os.environ.get("DNSID_LEGACY_FIXTURES")
-    if not directory:
-        pytest.skip("generate pre-registry records as described in COMPATIBILITY.md")
-    return json.loads((Path(directory) / "records.json").read_text())
+    return json.loads((Path(__file__).parent / "vectors" / "legacy-registry-records.json").read_text())
 
 
 def test_old_unresolved_issuance_uses_original_v1_client(records):
