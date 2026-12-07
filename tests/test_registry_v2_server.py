@@ -1,4 +1,4 @@
-"""Real-server workflow check: DNSID_SERVER_BIN=~/server/bin/dnsid-server pytest -q ...
+"""Real-server workflow check; setup and the pinned server are in COMPATIBILITY.md.
 
 The server writes actual zone files. Injected testnet fetchers forward advertised
 HTTPS resources to its loopback HTTP listener with the original Host header.

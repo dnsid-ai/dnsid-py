@@ -86,18 +86,23 @@ Publication waiting requires `READY` (v1) or `ACTIVE` (v2), plus DNS publication
 Rotation accepts append-before-publication
 and still verifies public evidence before local activation.
 
-The local integration check uses server `main` at `ccc35be`, contract 0.3.0. The server changes
-`info.version` with every contract change from 0.3.0 on.
+The opt-in integration check targets [Open DNSid Server](https://github.com/dnsid-ai/server)
+at commit `ccc35be53e8caf2dd1bc1a835b758e5b3331ad24`, whose
+[OpenAPI contract is `0.3.0`](https://github.com/dnsid-ai/server/blob/ccc35be53e8caf2dd1bc1a835b758e5b3331ad24/api/openapi.yaml).
+API selection does not negotiate compatibility with later contracts.
+Run these commands from this SDK checkout:
 
 ```sh
-make -C ~/server build
-DNSID_SERVER_BIN=~/server/bin/dnsid-server uv run pytest -q tests/test_registry_v2_server.py
+server_dir="$(mktemp -d)"
+git clone https://github.com/dnsid-ai/server.git "$server_dir"
+git -C "$server_dir" checkout ccc35be53e8caf2dd1bc1a835b758e5b3331ad24
+make -C "$server_dir" build
+DNSID_SERVER_BIN="$server_dir/bin/dnsid-server" uv run pytest -q tests/test_registry_v2_server.py
 ```
 
 The check starts an isolated server and verifies real signed records, checkpoints,
 and lifecycle history. Testnet fetch adapters route advertised HTTPS URLs to its
 loopback HTTP listener and read its zone files. It does not test TLS or DNS transport.
-No design/server contract mismatch was found in these flows.
 
 ### Upgrading existing v1 integrations
 
