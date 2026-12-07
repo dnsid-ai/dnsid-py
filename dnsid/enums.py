@@ -114,13 +114,14 @@ class RegistryRevocationReason(StrEnum):
     """Owner-authorized reason codes accepted by the registry revoke API.
 
     The registry publishes them as the protocol reasons cessationOfOperation,
-    keyCompromise and policyViolation. POLICY_VIOLATION permanently blocks
-    re-registration of the domain and needs an org admin.
+    keyCompromise, policyViolation and superseded. SUPERSEDED is supported by v2 only.
+    POLICY_VIOLATION permanently blocks re-registration of the domain and needs an org admin.
     """
 
     OWNER_REQUEST = "owner_request"
     KEY_COMPROMISE = "key_compromise"
     POLICY_VIOLATION = "policy_violation"
+    SUPERSEDED = "superseded"
 
 
 class EventType(StrEnum):

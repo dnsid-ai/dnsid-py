@@ -165,6 +165,8 @@ class V1Adapter:
         agent_id: str,
         reason: str = "",
     ) -> tuple[str, dict[str, Any] | None]:
+        if reason == "superseded":
+            raise ArgumentError("v1 does not support the superseded revocation reason")
         body = {"agent_id": agent_id} if operation != "cancel" else None
         if reason and body is not None:
             body["reason"] = reason
@@ -450,6 +452,7 @@ class V2Adapter(V1Adapter):
             "owner_request": "cessationOfOperation",
             "key_compromise": "keyCompromise",
             "policy_violation": "policyViolation",
+            "superseded": "superseded",
         }
         path = f"{self.route(operation, domain)}?stream_id={quote(agent_id, safe='')}"
         return path, {"reason": reasons[reason]} if reason else None
