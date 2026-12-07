@@ -86,23 +86,21 @@ Publication waiting requires `READY` (v1) or `ACTIVE` (v2), plus DNS publication
 Rotation accepts append-before-publication
 and still verifies public evidence before local activation.
 
-The opt-in integration check targets [Open DNSid Server](https://github.com/dnsid-ai/server)
-at commit `ccc35be53e8caf2dd1bc1a835b758e5b3331ad24`, whose
-[OpenAPI contract is `0.3.0`](https://github.com/dnsid-ai/server/blob/ccc35be53e8caf2dd1bc1a835b758e5b3331ad24/api/openapi.yaml).
+v2 support targets the Open DNSid Server
+[OpenAPI contract `0.3.0`](https://github.com/dnsid-ai/server/blob/ccc35be53e8caf2dd1bc1a835b758e5b3331ad24/api/openapi.yaml).
 API selection does not negotiate compatibility with later contracts.
-Run these commands from this SDK checkout:
+Live v1 and v2 registry checks run in
+[dnsid-sdk-compliance](https://github.com/dnsid-ai/dnsid-sdk-compliance)
+(`make registry-interop`), shared with the Go and TypeScript SDKs. They use real
+DNS and TLS against registry images.
 
-```sh
-server_dir="$(mktemp -d)"
-git clone https://github.com/dnsid-ai/server.git "$server_dir"
-git -C "$server_dir" checkout ccc35be53e8caf2dd1bc1a835b758e5b3331ad24
-make -C "$server_dir" build
-DNSID_SERVER_BIN="$server_dir/bin/dnsid-server" uv run pytest -q tests/test_registry_v2_server.py
-```
-
-The check starts an isolated server and verifies real signed records, checkpoints,
-and lifecycle history. Testnet fetch adapters route advertised HTTPS URLs to its
-loopback HTTP listener and read its zone files. It does not test TLS or DNS transport.
+`tests/test_registry_legacy_upgrade.py` resumes issuance, rotation, and
+pending/completed Foundry records written by the pre-registry SDK
+(`34d54e0d6256a25e341437b3697656413889a039`). The records in
+`tests/vectors/legacy-registry-records.json` came from
+`tests/_registry_legacy_export.py`, run in an archive of that commit; their keys
+are disposable test keys. The recovery tests use registry and public-evidence
+doubles.
 
 ### Upgrading existing v1 integrations
 
