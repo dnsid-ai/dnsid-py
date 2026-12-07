@@ -334,7 +334,7 @@ is the transition that removes it. Mirrors ``cancelAgent`` in the
 TypeScript SDK and ``CancelAgent`` in Go. For v2, *agent_id* is required
 and must be the saved registration ID (``stream_id``); cancellation
 applies only before ISSUANCE submission and deletes the registration,
-so a retried cancel that answers 404 is done.
+so a retried cancel that answers 404 with ``error="not_found"`` is done.
 
 ### `async_cancel_agent`
 
