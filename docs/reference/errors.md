@@ -100,6 +100,24 @@ RegistryRequestError(path: str, status_code: int, error_code: str = '') -> None
 
 Build the error for *path* from the status and the registry's error code.
 
+## `UnsupportedRegistry`
+
+```python
+from dnsid import UnsupportedRegistry
+```
+
+*Bases:* `FoundryError`
+
+Non-transient failure carrying the selected api and operation_name.
+
+### `UnsupportedRegistry` constructor
+
+```python
+UnsupportedRegistry(message: str, *, api: str = '', operation_name: str = '', operation: dict[str, Any] | None = None, resumable: bool = False, cause: BaseException | None = None) -> None
+```
+
+Retain the unsupported operation and existing Foundry recovery facts.
+
 ## `LifecycleVerificationError`
 
 ```python
@@ -335,14 +353,15 @@ from dnsid import RegistryRevocationReason
 Owner-authorized reason codes accepted by the registry revoke API.
 
 The registry publishes them as the protocol reasons cessationOfOperation,
-keyCompromise and policyViolation. POLICY_VIOLATION permanently blocks
-re-registration of the domain and needs an org admin.
+keyCompromise, policyViolation and superseded. SUPERSEDED is supported by v2 only.
+POLICY_VIOLATION permanently blocks re-registration of the domain and needs an org admin.
 
 **Members:**
 
 - `OWNER_REQUEST` = `'owner_request'`
 - `KEY_COMPROMISE` = `'key_compromise'`
 - `POLICY_VIOLATION` = `'policy_violation'`
+- `SUPERSEDED` = `'superseded'`
 
 ## `EventType`
 

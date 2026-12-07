@@ -21,7 +21,9 @@ from .models import (
     PreparedRegistryEvent,
     PublishedRecord,
     RegistryAgentStatus,
+    RegistryConfig,
     SubmissionResult,
+    SubmissionSearch,
     TLSCertificate,
     TXTRecord,
     VerifiedCutoffHistory,
@@ -691,6 +693,13 @@ class AbstractRegistryClient(ABC):
     record and never contacts the registry operator API.
     """
 
+    @property
+    def registry_config(self) -> RegistryConfig:
+        """Return the resolved registry URL and API, including through wrappers."""
+        from .exceptions import ArgumentError
+
+        raise ArgumentError("injected registry clients must expose registry_config")
+
     @abstractmethod
     def get_registration(self, domain: str) -> AgentRegistration | None:
         """Return the operator workflow record, or ``None`` if unregistered."""
@@ -753,5 +762,7 @@ class AbstractRegistryClient(ABC):
         domain: str,
         entry_bytes: bytes,
         idempotency_key: str,
+        *,
+        search: SubmissionSearch | None = None,
     ) -> SubmissionResult:
-        """Submit exact prepared-event bytes under a durable idempotency key."""
+        """Submit exact bytes; v2 uses search for verified saved-stream history."""

@@ -111,7 +111,8 @@ fetches the signed record.su endpoint.
 
 **Attributes:**
 
-- `registry_url` (`str`): Registry base URL. ``""`` (absent) lets the RegistryClient constructor default to ``DEFAULT_REGISTRY_URL``.
+- `registry_url` (`str`): Base URL without an API prefix. Omission permits the loopback default for v1; v2 requires an explicit URL.
+- `api` (`str`): Management API, ``v1`` (default) or ``v2`` (server contract 0.3.0). Empty preserves absence during configuration merging.
 
 ## `PublicationConfig`
 
@@ -340,9 +341,10 @@ from dnsid import registry_client_from_environment
 ```
 
 ```python
-registry_client_from_environment(env: Mapping[str, str] | None = None) -> RegistryClient
+registry_client_from_environment(env: Mapping[str, str] | None = None, *, base_url: str | None = None, api: str | None = None, api_key: str | None = None) -> RegistryClient
 ```
 
-`RegistryClient` from ``DNSID_REGISTRY_URL`` and ``DNSID_API_KEY``.
+Construct from registry URL/API and a separate API-key environment secret.
 
-The constructor applies the local-registry default when the URL is absent.
+Explicit base_url, api, and api_key override loaded values individually.
+Omitted API defaults to v1; v2 requires an explicit URL. Loaders never probe.

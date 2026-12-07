@@ -32,3 +32,5 @@ jobs:
       codeql-actions: true
       upload-sarif: true
       enforce-security: false
+      # Scan every pushed commit so the Summary check does not fail on unscanned pushes.
+      scan-every-push: true

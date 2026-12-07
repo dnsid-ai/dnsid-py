@@ -87,6 +87,7 @@ from .models import (
     LogRef,
     PublishedRecord,
     SubmissionResult,
+    SubmissionSearch,
     TLSCertificate,
     TransportConfig,
     TrustedEntity,
@@ -590,7 +591,9 @@ class IdentityManager:
         from ._utils import b64url_encode
         from .exceptions import ValidationError
         from .models import DnsIdTxtRecord, publish_allowed_version
+        from .registry_client import _require_registry_operation
 
+        _require_registry_operation(registry_client, "canonical_record_content")
         registration = registry_client.get_registration(self._local_identity.domain)
         if registration is None:
             raise ValidationError("local identity is not registered")
@@ -697,6 +700,11 @@ class IdentityManager:
             raise ValidationError("local identity is not registered")
         if registration.publication_authority != "registry":
             raise ValidationError("client controls accountable-entity publication")
+        if registration.publication_config is not None and (
+            registration.publication_config.log_ref != self._local_identity.log_ref
+        ):
+            raise ValidationError("local registration was replaced by another identity stream")
+        registration_id = registration.id
 
         status = registry_client.wait_for_status(domain, timeout=timeout, interval=interval)
         if not status.published:
@@ -705,12 +713,16 @@ class IdentityManager:
         registration = registry_client.get_registration(domain)
         if registration is None:
             raise ValidationError("registry registration disappeared after publication")
+        if registration.id != registration_id:
+            raise ValidationError("registration was replaced while waiting for publication")
         if registration.publication_authority != "registry":
             raise ValidationError("registry publication authority changed while waiting")
-        if registration.registry_status in {"REJECTED", "CANCELLED", "ERROR"}:
+        if registration.registry_status in {"REJECTED", "CANCELLED", "ERROR", "REVOKED", "RETIRED"}:
             raise ValidationError(f"registry publication failed: {registration.registry_status}")
-        if registration.dns_published is not True:
-            raise ValidationError("registry did not confirm DNS publication")
+        if registration.registry_status not in {"READY", "ACTIVE"} or (
+            registration.dns_published is not True
+        ):
+            raise ValidationError("registry did not confirm ready DNS publication")
 
         verified = self._verify_publication_evidence(domain)
         from .models import IDENTITY_RECORD_VERSION
@@ -791,6 +803,10 @@ class IdentityManager:
 
         domain = self._local_identity.domain
         lr = self._local_identity.log_ref
+        from .registry_client import _registry_target, _submission_search
+
+        management = _registry_target(registry_client)
+        search = _submission_search(registry_client, self._log_registry, lr, domain)
         self._validate_rotation_hooks(persist_rotation, set_application_signing_paused)
         self._validate_rotation_idempotency_key(idempotency_key)
 
@@ -871,6 +887,7 @@ class IdentityManager:
             application_signing_paused=True,
             previous_provider_reference=previous_provider_reference,
             new_provider_reference=target_provider_reference,
+            registry_url=management.registry_url, registry_api=management.api,
         )
         try:
             self._persist_rotation(persist_rotation, result)
@@ -901,6 +918,7 @@ class IdentityManager:
             set_application_signing_paused,
             key_provider,
             target,
+            search=search,
         )
 
     def resume_key_rotation(
@@ -927,8 +945,15 @@ class IdentityManager:
         signer and returns it unchanged. Archive it; the next rotation starts
         with a new state. For
         cross-provider recovery, construct the manager with the reopened saved
-        source provider and pass the reopened saved target provider. If the
-        manager already uses the target, supply the reopened saved source as
+        source provider and pass the reopened saved target provider. For v2,
+        reconciliation reads registration state before retrying. The configured
+        log_registry builds a verified-history search for the saved reference,
+        including when its head has advanced or the name was replaced. Without
+        exact-byte inclusion, signing stays paused.
+        Saved registry bindings must match before any request. Records without
+        an API binding are v1. A v1 record without a URL uses the supplied v1
+        client's URL. A saved URL is never replaced by this fallback.
+        If the manager already uses the target, supply the reopened saved source as
         ``previous_key_provider``. Newly created provider state is not recovery.
         """
         from .exceptions import (
@@ -940,6 +965,14 @@ class IdentityManager:
         self._validate_rotation_hooks(persist_rotation, set_application_signing_paused)
         rotation = self._clone_rotation(result)
         self._validate_persisted_rotation(rotation)
+        from .registry_client import _registry_target, _submission_search
+
+        management = _registry_target(
+            registry_client, (rotation.registry_url, rotation.registry_api),
+        )
+        rotation = replace(
+            rotation, registry_url=management.registry_url, registry_api=management.api,
+        )
         previous, target = self._rotation_target(
             rotation,
             previous_key_provider,
@@ -1018,6 +1051,10 @@ class IdentityManager:
             set_application_signing_paused,
             previous,
             target,
+            reconcile=True,
+            search=_submission_search(
+                registry_client, self._log_registry, rotation.log_reference, rotation.domain,
+            ),
         )
 
     def _submit_rotation(
@@ -1028,19 +1065,22 @@ class IdentityManager:
         set_application_signing_paused: ApplicationSigningPauseHook,
         previous: KeyProvider,
         target: KeyProvider,
+        *, reconcile: bool = False, search: SubmissionSearch | None = None,
     ) -> KeyRotationResult:
         from .exceptions import ManagedKeyRotationSubmissionError
 
         try:
+            # v1 injected clients retain their existing submission signature.
             submission = registry_client.submit_prepared_event(
-                rotation.domain, rotation.entry_bytes, rotation.idempotency_key
+                rotation.domain, rotation.entry_bytes, rotation.idempotency_key,
+                **({"search": search} if search is not None else {}),
             )
         except Exception as exc:
             from .exceptions import ValidationError, VerificationError
 
-            terminal = isinstance(exc, (ArgumentError, ValidationError)) or (
+            terminal = not reconcile and (isinstance(exc, (ArgumentError, ValidationError)) or (
                 isinstance(exc, VerificationError) and not exc.transient
-            )
+            ))
             if terminal:
                 raise ManagedKeyRotationSubmissionError(
                     "managed key-rotation submission failed validation",

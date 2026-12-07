@@ -3,6 +3,122 @@
 This document describes the supported Python versions, dependency version ranges,
 and platform support for the `dnsid` Python SDK.
 
+## Registry management APIs
+
+| API selection | Prefix | Supported contract |
+|---|---|---|
+| `v1` (default) | `/api/v1` | Identity Digital API, including `dnsid local` |
+| `v2` | `/v2` | Open DNSid Server `0.3.0` (`info.version`) |
+
+Select `RegistryClient(url, api="v2")` or set `DNSID_REGISTRY_API=v2` and
+`DNSID_REGISTRY_URL`. v2 requires an explicit URL. The SDK does not probe routes
+or fall back to v1. API selection does not change protocol verification or trust.
+
+v2 supports registry-managed registration, listing, issuance, operational-key rotation,
+and lifecycle calls. Foundry, client-signature publication, unregister, Live/proof,
+onboarding, and verification requests raise the shared `UnsupportedRegistry`
+error before network I/O. The error carries `api` and `operation_name` and is
+non-transient. v2 has no OIDC issuer. v2 sends no `managed`; every v2
+registration is registry-managed, as `publication_authority` reports.
+
+Save each registration's `id` (`stream_id`), publication URLs, `registry_url`, and
+`registry_api`. Injected clients and wrappers must report the resolved target
+through `registry_config`. Managed issuance and rotation save that target and
+reject a different saved URL or API before any request. Missing API bindings mean
+v1. Legacy v1 records may inherit a missing URL from the supplied v1 client;
+a saved URL must still match. This cannot prove which registry originally
+handled the write, so supply the original v1 client URL. v2 requires both target
+fields and never uses the legacy fallback.
+Foundry reads a missing `registryApi` as v1 and inherits missing legacy issuance bindings
+from its saved parent registry URL. Other Foundry API values are rejected.
+
+v2 creation requires an explicit domain and public key; omission raises
+`ArgumentError` before network I/O. It has no idempotency key or automatic retry.
+The server returns HTTP 201 for creation or HTTP 200 for an identical-request replay
+while the registration is `PROVISIONING` with no chain head or pending entries,
+before ISSUANCE submission. Retain the same FQDN, public key JWK (including `kid`),
+display name, and capabilities URL. After ISSUANCE submission, read status instead.
+
+Replay is not permanent idempotency: after cancellation or name reuse, another
+POST can create a new registration. Errors preserve the exact request, registry
+target, and any known creation facts. Compare any known stream ID with replay or
+status results; a different ID is a replacement and must not overwrite the saved
+registration. Without a known stream ID, replay cannot prove it recovered the
+original registration. v1 keyed recovery still requires the original request and key.
+
+`list_agents` and `async_list_agents` accept optional `ListAgentsOptions` and return
+`AgentListResponse`. Omitted options use the server's default page size.
+
+| Common field | v1 wire name | v2 wire name |
+|---|---|---|
+| Options `limit` | `limit` | `limit` |
+| Options `cursor` | `cursor` | `next` |
+| Response `next_cursor` | `next_cursor` | `next_token` |
+| Item `id` | `id` | `stream_id` |
+| Item `domain` | `domain` | `fqdn` |
+| Item `domain_display` | `domain_display` | `fqdn_display` |
+| Item `status` | `status` | `state` |
+| Item `created_at` | `created_at` | `created_at` |
+| Item `environment` | `environment` | Unset (`""`) |
+| Item `updated_at` | `updated_at` | Unset (`None`) |
+
+Both APIs return `agents`; timestamps decode to timezone-aware `datetime` values.
+Pass `next_cursor` back as `cursor` without decoding or changing it. v2 listing
+defaults to registrations that have not ended. Identify rows by stream ID because
+names can be reused. Each v2 page is a fresh query, not a snapshot.
+
+Preparation and submission retain a local journal key but send no `Idempotency-Key`
+header. Incomplete submissions use registration reads before any exact-byte retry;
+v2 `submit_prepared_event` does
+this read itself and accepts an optional `search: SubmissionSearch`. The callable
+searches the saved stream's verified history for exact bytes and returns an accepted
+`SubmissionResult` or `None`. A search failure returns `indeterminate` with the
+exception in `cause`; that diagnostic is not recovery data. Managed v2 issuance
+requires `log_registry`, and rotation uses the manager's configured log registry.
+They build and pass the search on every submission, including recovery, using the
+saved log reference and the binding's checkpoint/entity trust. The SDK does not
+build this search from registry answers. Without verified inclusion, bytes remain unresolved
+and application signing stays paused. Only an application or operator decision,
+such as revocation and reissuance, can resolve that state. A registration read
+returning 404 with `error="not_found"` rejects the submission with
+`error_code="not_found"`. Other 404 responses leave the submission indeterminate.
+Publication waiting requires `READY` (v1) or `ACTIVE` (v2), plus DNS publication.
+Rotation accepts append-before-publication
+and still verifies public evidence before local activation.
+
+The opt-in integration check targets [Open DNSid Server](https://github.com/dnsid-ai/server)
+at commit `ccc35be53e8caf2dd1bc1a835b758e5b3331ad24`, whose
+[OpenAPI contract is `0.3.0`](https://github.com/dnsid-ai/server/blob/ccc35be53e8caf2dd1bc1a835b758e5b3331ad24/api/openapi.yaml).
+API selection does not negotiate compatibility with later contracts.
+Run these commands from this SDK checkout:
+
+```sh
+server_dir="$(mktemp -d)"
+git clone https://github.com/dnsid-ai/server.git "$server_dir"
+git -C "$server_dir" checkout ccc35be53e8caf2dd1bc1a835b758e5b3331ad24
+make -C "$server_dir" build
+DNSID_SERVER_BIN="$server_dir/bin/dnsid-server" uv run pytest -q tests/test_registry_v2_server.py
+```
+
+The check starts an isolated server and verifies real signed records, checkpoints,
+and lifecycle history. Testnet fetch adapters route advertised HTTPS URLs to its
+loopback HTTP listener and read its zone files. It does not test TLS or DNS transport.
+
+### Upgrading existing v1 integrations
+
+This release also breaks these existing v1 integrations:
+
+- Injected or wrapped registry clients used for publication, issuance, or rotation
+  must expose `registry_config = RegistryConfig(resolved_url, "v1")`.
+- `wait_for_status` and `async_wait_for_status` now require both published DNS and
+  `READY` or `ACTIVE` for normal publication completion. Published DNS under
+  another state no longer ends the wait unless that state is an explicit
+  `target_state`.
+
+HTTP failures from `prepare_key_rotation` now raise `RegistryRequestError`,
+which preserves the status and registry error code. It remains a subclass of
+`VerificationError`, so existing handlers for that base class still work.
+
 ## Python Version Support
 
 | Python Version | Status |

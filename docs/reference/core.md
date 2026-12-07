@@ -365,8 +365,15 @@ Activated state with signing resumed is terminal: resume restores the
 signer and returns it unchanged. Archive it; the next rotation starts
 with a new state. For
 cross-provider recovery, construct the manager with the reopened saved
-source provider and pass the reopened saved target provider. If the
-manager already uses the target, supply the reopened saved source as
+source provider and pass the reopened saved target provider. For v2,
+reconciliation reads registration state before retrying. The configured
+log_registry builds a verified-history search for the saved reference,
+including when its head has advanced or the name was replaced. Without
+exact-byte inclusion, signing stays paused.
+Saved registry bindings must match before any request. Records without
+an API binding are v1. A v1 record without a URL uses the supplied v1
+client's URL. A saved URL is never replaced by this fallback.
+If the manager already uses the target, supply the reopened saved source as
 ``previous_key_provider``. Newly created provider state is not recovery.
 
 ### `verify_domain`
