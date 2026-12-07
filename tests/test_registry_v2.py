@@ -189,7 +189,7 @@ def test_submission_outcomes(code, body, expected):
             "accepted",
             0,
         ),
-        (agent(chain_head={"entry_hash": "later", "seq": 2}), "indeterminate", 0),
+        (agent(chain_head={"entry_hash": "0" * 64, "seq": 2}), "indeterminate", 0),
         (agent(pending_entries=[{"entry_hash": "later", "seq": 1}]), "indeterminate", 0),
         (None, "rejected", 0),
         (agent(), "submitting", 1),
@@ -242,20 +242,11 @@ def test_replaced_stream_is_not_a_422_rejection():
 
 
 def test_cancel_requires_saved_id_and_reports_replacement():
-    replacement = agent(
-        stream_id="replacement",
-        record={
-            **agent()["record"],
-            "lr": LR.replace("saved_stream", "replacement"),
-        },
-    )
-
     def handle(request):
-        if request.method == "GET":
-            return httpx.Response(200, json=replacement)
+        assert request.method == "POST"
         assert dict(request.url.params) == {"stream_id": "saved_stream"}
         assert request.content == b""
-        return httpx.Response(409, json={"error": "wrong_state", "message": "changed"})
+        return httpx.Response(409, json={"error": "stream_moved", "message": "changed"})
 
     with client(handle) as registry:
         with pytest.raises(ArgumentError):

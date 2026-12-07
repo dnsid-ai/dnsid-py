@@ -1675,20 +1675,7 @@ class RegistryClient(AbstractRegistryClient):
         except VerificationError as exc:
             return self._adapter.transport_failure(exc)
 
-        result = self._adapter.submission(response, entry_bytes)
-        if self._adapter.check_rejection and result.state == "rejected":
-            from .exceptions import DNSidError
-
-            try:
-                registration = yield _RegistryCall("get_registration", domain)
-                action = self._adapter.recovery_action(registration, entry_bytes)
-            except DNSidError:
-                action = "history"
-            if isinstance(action, SubmissionResult):
-                result = action
-            elif action == "history":
-                result = replace(result, state="indeterminate")
-        return result
+        return self._adapter.submission(response, entry_bytes)
 
     def _search_submission(
         self, search: SubmissionSearch, data: bytes,

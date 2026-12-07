@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime
 import hashlib
 import json
+import re
 from collections.abc import Generator
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, cast
@@ -31,7 +32,6 @@ class V1Adapter:
 
     api = "v1"
     prefix = "/api/v1"
-    check_rejection = False
     registration_status: int | tuple[int, ...] = 201
     list_cursor = "cursor"
     list_next = "next_cursor"
@@ -237,7 +237,6 @@ class V2Adapter(V1Adapter):
 
     api = "v2"
     prefix = "/v2"
-    check_rejection = True
     registration_status = (201, 200)
     list_cursor = "next"
     list_next = "next_token"
@@ -263,8 +262,11 @@ class V2Adapter(V1Adapter):
         from .registry_client import _RegistryCall
 
         status = getattr(error, "status_code", None)
+        if status == 409:
+            error.registration_replaced = getattr(error, "error_code", "") == "stream_moved"
+            return
         if isinstance(error, ArgumentError) or (
-            status is not None and status < 500 and status != 409 and status >= 300
+            status is not None and status < 500 and status >= 300
         ):
             return
         try:
@@ -372,6 +374,8 @@ class V2Adapter(V1Adapter):
             raise ArgumentError("v2 registration requires domain")
         if input.public_key_jwk is None:
             raise ArgumentError("v2 registration requires public_key_jwk")
+        if len(input.capabilities_url) > 256:
+            raise ArgumentError("v2 capabilities_url exceeds 256 characters")
 
     def registration_body(self, body: dict[str, Any]) -> dict[str, Any]:
         names = {"domain": "fqdn", "name": "display_name"}
@@ -386,6 +390,13 @@ class V2Adapter(V1Adapter):
         return self.registration(domain or data.get("fqdn", ""), url, data)
 
     def status_document(self, data: dict[str, Any]) -> dict[str, Any]:
+        head = data.get("chain_head")
+        if head is not None and (
+            not isinstance(head, dict)
+            or not isinstance(head.get("entry_hash"), str)
+            or re.fullmatch(r"[0-9a-f]{64}", head["entry_hash"]) is None
+        ):
+            raise ValidationError("v2 chain_head requires a lowercase SHA-256 entry_hash")
         record = data.get("record")
         if not isinstance(record, dict):
             raise ValidationError("registry v2 response is missing record")
@@ -492,7 +503,6 @@ class V2Adapter(V1Adapter):
             "preparation_mismatch",
             "signature_invalid",
         }:
-            # The caller must check stream identity before treating this as rejection.
             result.state = "rejected"
         return result
 

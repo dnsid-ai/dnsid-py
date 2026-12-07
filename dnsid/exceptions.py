@@ -229,6 +229,8 @@ class RegistryRequestError(VerificationError):
     registry's short ``error`` code (``INVALID_TRANSITION``, ``NOT_FOUND`` …).
     The response body is never echoed into the message: an authenticated
     request's error body may repeat request metadata.
+    V2 lifecycle ``stream_moved`` errors set ``registration_replaced`` without
+    fetching the replacement; use ``get_registration`` if you need it.
     """
 
     def __init__(self, path: str, status_code: int, error_code: str = "") -> None:
