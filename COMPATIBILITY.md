@@ -29,7 +29,7 @@ v1. Legacy v1 records may inherit a missing URL from the supplied v1 client;
 a saved URL must still match. This cannot prove which registry originally
 handled the write, so supply the original v1 client URL. v2 requires both target
 fields and never uses the legacy fallback.
-Foundry reads a missing `api` as v1 and inherits missing legacy issuance bindings
+Foundry reads a missing `registryApi` as v1 and inherits missing legacy issuance bindings
 from its saved parent registry URL. Other Foundry API values are rejected.
 
 v2 creation requires an explicit domain and public key; omission raises
