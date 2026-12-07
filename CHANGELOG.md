@@ -1,4 +1,32 @@
 
+## [0.38.0] - 2026-12-07
+
+### Bug Fixes
+
+- fix: compare record and redirect hosts in canonical form ([#145](https://github.com/dnsid-ai/dnsid-py/pull/145))
+- fix(registry): follow the settled v2 contract ([#157](https://github.com/dnsid-ai/dnsid-py/pull/157))
+
+### Chores
+
+- chore(deps): bump anchore/sbom-action from 0.24.2 to 0.24.3 ([#128](https://github.com/dnsid-ai/dnsid-py/pull/128))
+- chore(deps): bump pyasn1 from 0.6.4 to 0.6.5 ([#117](https://github.com/dnsid-ai/dnsid-py/pull/117))
+- chore(deps): bump astral-sh/setup-uv from 10.2.0 to 10.4.0 ([#115](https://github.com/dnsid-ai/dnsid-py/pull/115))
+- chore(deps): bump actions/upload-artifact from 7.0.1 to 7.0.2 ([#64](https://github.com/dnsid-ai/dnsid-py/pull/64))
+- chore(deps): bump actions/download-artifact from 8.0.1 to 8.0.2 ([#63](https://github.com/dnsid-ai/dnsid-py/pull/63))
+
+### Documentation
+
+- docs: remove private issue citation from revocation reason ([#147](https://github.com/dnsid-ai/dnsid-py/pull/147))
+
+### Features
+
+- feat(registry)!: open server api ([#155](https://github.com/dnsid-ai/dnsid-py/pull/155))
+
+### Testing
+
+- test: cover registry server compatibility and legacy recovery ([#156](https://github.com/dnsid-ai/dnsid-py/pull/156))
+
+
 ## [0.37.0] - 2026-11-24
 
 ### Bug Fixes
