@@ -87,8 +87,21 @@ Rotation accepts append-before-publication
 and still verifies public evidence before local activation.
 
 v2 support targets the Open DNSid Server
-[OpenAPI contract `0.3.0`](https://github.com/dnsid-ai/server/blob/ccc35be53e8caf2dd1bc1a835b758e5b3331ad24/api/openapi.yaml).
-API selection does not negotiate compatibility with later contracts.
+[OpenAPI contract `0.3.0`](https://github.com/dnsid-ai/server/blob/5b0c813a4f08e9ff03616c1eaa8e5d2e1ea439f8/api/openapi.yaml).
+API selection does not negotiate by `info.version` or fall back to earlier contracts.
+V2 requires a lowercase SHA-256 `entry_hash` on every chain head and limits
+capabilities URLs to 256 ASCII characters (256 bytes). Lifecycle `stream_moved`
+errors set `registration_replaced` without a status read. The flag means the saved
+stream is not current, not that re-registration occurred; call `get_registration`
+if the current registration is needed. A 422 `invalid_entry`, `preparation_mismatch`,
+or `signature_invalid` rejects the submitted bytes without another status read.
+Submission `stream_moved` remains indeterminate until saved-stream recovery
+resolves it.
+
+A v2 list page can contain fewer than the requested limit and still return
+`next_cursor`. Continue until that cursor is empty. The server targets 1 MiB per
+page but returns an oversized single row alone.
+
 Live v1 and v2 registry checks run in
 [dnsid-sdk-compliance](https://github.com/dnsid-ai/dnsid-sdk-compliance)
 (`make registry-interop`), shared with the Go and TypeScript SDKs. They use real

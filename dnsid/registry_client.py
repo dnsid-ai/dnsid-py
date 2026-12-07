@@ -1117,8 +1117,9 @@ class RegistryClient(AbstractRegistryClient):
         Routes are GET /api/v1/agent (v1) and GET /v2/agent (v2).
         Pass next_cursor unchanged as options.cursor. v2 defaults to registrations
         that have not ended; each page is a fresh query, not a snapshot. Identify
-        v2 rows by stream ID, not domain. Environment and updated_at remain unset
-        on v2 because the server does not supply them.
+        v2 rows by stream ID, not domain. A short v2 page can still have next_cursor;
+        continue until it is empty. Environment and updated_at remain unset on v2
+        because the server does not supply them.
         """
         return self._run_registry(self._list_agents_steps(options))
 
@@ -1675,20 +1676,7 @@ class RegistryClient(AbstractRegistryClient):
         except VerificationError as exc:
             return self._adapter.transport_failure(exc)
 
-        result = self._adapter.submission(response, entry_bytes)
-        if self._adapter.check_rejection and result.state == "rejected":
-            from .exceptions import DNSidError
-
-            try:
-                registration = yield _RegistryCall("get_registration", domain)
-                action = self._adapter.recovery_action(registration, entry_bytes)
-            except DNSidError:
-                action = "history"
-            if isinstance(action, SubmissionResult):
-                result = action
-            elif action == "history":
-                result = replace(result, state="indeterminate")
-        return result
+        return self._adapter.submission(response, entry_bytes)
 
     def _search_submission(
         self, search: SubmissionSearch, data: bytes,

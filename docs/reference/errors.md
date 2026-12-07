@@ -91,6 +91,9 @@ working, plus the two facts a caller can act on: the HTTP status and the
 registry's short ``error`` code (``INVALID_TRANSITION``, ``NOT_FOUND`` …).
 The response body is never echoed into the message: an authenticated
 request's error body may repeat request metadata.
+V2 lifecycle ``stream_moved`` errors set ``registration_replaced`` without
+a status read. This means the saved stream is not current, not that
+re-registration occurred. Use ``get_registration`` for the current registration.
 
 ### `RegistryRequestError` constructor
 
