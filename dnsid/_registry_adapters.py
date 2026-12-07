@@ -282,10 +282,19 @@ class V2Adapter(V1Adapter):
         key: str,
         search: SubmissionSearch | None,
     ) -> Generator[_RegistryCall, Any, SubmissionResult]:
+        from .exceptions import DNSidError
         from .registry_client import _RegistryCall
 
+        digest = hashlib.sha256(data).hexdigest()
         # Read before sending, even the first time: a crash can lose an applied answer.
-        registration = yield _RegistryCall("get_registration", domain)
+        try:
+            registration = yield _RegistryCall("get_registration", domain)
+        except DNSidError as cause:
+            return SubmissionResult(
+                state="indeterminate", entry_hash=digest, cause=cause,
+                error_code=getattr(cause, "error_code", ""),
+                status_code=getattr(cause, "status_code", None),
+            )
         action = self.recovery_action(registration, data)
         if isinstance(action, SubmissionResult):
             return action
@@ -294,7 +303,6 @@ class V2Adapter(V1Adapter):
                 SubmissionResult,
                 (yield from client._submit_prepared_event_steps(domain, data, key)),
             )
-        digest = hashlib.sha256(data).hexdigest()
         if search is not None:
             try:
                 result = yield _RegistryCall("_search_submission", search, data)

@@ -80,7 +80,8 @@ saved log reference and the binding's checkpoint/entity trust. The SDK does not
 build this search from registry answers. Without verified inclusion, bytes remain unresolved
 and application signing stays paused. Only an application or operator decision,
 such as revocation and reissuance, can resolve that state. A registration read
-returning 404 rejects the submission with `error_code="not_found"`.
+returning 404 with `error="not_found"` rejects the submission with
+`error_code="not_found"`. Other 404 responses leave the submission indeterminate.
 Publication waiting requires `READY` (v1) or `ACTIVE` (v2), plus DNS publication.
 Rotation accepts append-before-publication
 and still verifies public evidence before local activation.

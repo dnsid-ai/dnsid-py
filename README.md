@@ -163,7 +163,7 @@ Environment loading accepts `DNSID_REGISTRY_API=v2` with `DNSID_REGISTRY_URL`.
 v2 supports registry-managed registration, listing, issuance, rotation, revoke,
 retire, and cancel. Pass the saved `registration.id` to each lifecycle call, including
 `cancel_agent(domain, id)`. A v2 cancel deletes the registration; a retried
-cancel that answers 404 is done. Foundry and product-only operations raise
+cancel that answers 404 with `error="not_found"` is done. Foundry and product-only operations raise
 `UnsupportedRegistry` before requests or key provisioning.
 
 Use the managed issuance/rotation coordinators to retain completed bytes and

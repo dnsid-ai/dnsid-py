@@ -44,8 +44,8 @@ from .models import (
 from .registry import LogRegistry
 
 
-def _is_ready_for_publication(status: str) -> bool:
-    return status in {"VERIFIED", "ACTIVE"}
+def _is_ready_for_publication(status: str, api: str) -> bool:
+    return status == "VERIFIED" or (api == "v2" and status == "ACTIVE")
 
 
 def _is_failed_status(status: str) -> bool:
@@ -717,7 +717,7 @@ class RegistryClient(AbstractRegistryClient):
         TypeScript SDK and ``CancelAgent`` in Go. For v2, *agent_id* is required
         and must be the saved registration ID (``stream_id``); cancellation
         applies only before ISSUANCE submission and deletes the registration,
-        so a retried cancel that answers 404 is done.
+        so a retried cancel that answers 404 with ``error="not_found"`` is done.
         """
         return self._run_registry(self._cancel_agent_steps(domain, agent_id))
 
@@ -736,7 +736,10 @@ class RegistryClient(AbstractRegistryClient):
             data = yield from self._lifecycle_steps("cancel", domain, agent_id)
         except RegistryRequestError as exc:
             # A v2 cancel deletes the registration, so a retried cancel is 404.
-            if self._adapter.api == "v2" and exc.status_code == 404:
+            if (
+                self._adapter.api == "v2" and exc.status_code == 404
+                and exc.error_code == "not_found"
+            ):
                 return LifecycleResult(id=agent_id, state="")
             raise
         return self._adapter.lifecycle_result(domain, data)
@@ -966,7 +969,9 @@ class RegistryClient(AbstractRegistryClient):
             )
         if _transport_err is not None:
             raise _transport_err from None
-        if resp.status_code == 404:
+        if resp.status_code == 404 and (
+            self._adapter.api == "v1" or _registry_error_code(resp) == "not_found"
+        ):
             return None
         if not resp.is_success:
             raise self._adapter.status_error(path, resp, domain)
@@ -1012,7 +1017,7 @@ class RegistryClient(AbstractRegistryClient):
             registry_status=raw_status,
             dns_published=dns_published,
             protocol_status=protocol_status,
-            ready_for_publication=_is_ready_for_publication(raw_status)
+            ready_for_publication=_is_ready_for_publication(raw_status, self._adapter.api)
             or (raw_status == "READY" and dns_published is False),
             published=dns_published is True,
             failed=_is_failed_status(raw_status),
@@ -1195,7 +1200,9 @@ class RegistryClient(AbstractRegistryClient):
                 f"{self._transport_detail(exc)}",
                 transient=True,
             ) from None
-        if resp.status_code == 404:
+        if resp.status_code == 404 and (
+            self._adapter.api == "v1" or _registry_error_code(resp) == "not_found"
+        ):
             return None
         if not resp.is_success:
             from .exceptions import RegistryRequestError
