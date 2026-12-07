@@ -150,7 +150,7 @@ def create(
                         schemaVersion=1,
                         phase="creation-pending",
                         registryUrl=key[0],
-                        api="v1",
+                        registryApi="v1",
                         organizationId=org,
                         governanceId=gi,
                         name=name,
@@ -761,7 +761,7 @@ class _Foundry:
 
     def bindings(self, operation: dict[str, Any], org: str, gi: str) -> None:
         validate_operation(operation, (self.registry_url, org, operation["name"]))
-        if operation["api"] != self.registry.registry_config.api:
+        if operation["registryApi"] != self.registry.registry_config.api:
             raise UnsupportedRegistry(
                 "saved Foundry registry API differs from the client",
                 api=self.registry.registry_config.api, operation_name="create",
@@ -1040,7 +1040,7 @@ class _Foundry:
                 operational_public_key=initial,
                 idempotency_key=issuance_key(operation["requestId"]),
                 registry_url=operation["registryUrl"],
-                registry_api=operation["api"],
+                registry_api=operation["registryApi"],
                 entry_bytes=event.data,
                 entry_hash=hashlib.sha256(event.data).hexdigest(),
                 submission=SubmissionResult(

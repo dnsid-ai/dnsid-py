@@ -110,9 +110,7 @@ def validate_operation(document: dict[str, Any], key: OperationKey | None = None
         for member in ("registryUrl", "organizationId", "governanceId"):
             if not isinstance(document[member], str) or not document[member].strip():
                 raise ValueError("invalid operation binding")
-        if document.get("api", "v1") != "v1" or (
-            document.get("registryApi", "v1") != "v1"
-        ):
+        if document.get("registryApi", "v1") != "v1":
             raise ValueError("Foundry recovery requires the v1 API")
         validate_name(document["name"])
         if normalize_fqdn(document["governanceId"]) != document["governanceId"]:
@@ -234,7 +232,7 @@ def validate_operation(document: dict[str, Any], key: OperationKey | None = None
                     public_only(item)
 
         public_only(document)
-        document.setdefault("api", "v1")
+        document.setdefault("registryApi", "v1")
         if "issuance" in document:
             document["issuance"].setdefault("registryApi", "v1")
             document["issuance"].setdefault("registryUrl", document["registryUrl"])
