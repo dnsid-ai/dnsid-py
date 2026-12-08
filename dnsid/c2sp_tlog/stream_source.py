@@ -366,43 +366,6 @@ class ScanStreamSource:
         return data
 
 
-def enforce_public_read_guarantees(
-    source: object, reference: ParsedC2spTlogLr
-) -> None:
-    """Fail closed unless *source* demonstrates the public transport contract."""
-    del reference  # Capabilities apply to every URL the source may fetch.
-    provider = getattr(source, "security_guarantees", None)
-    guarantees = provider() if callable(provider) else None
-    if not isinstance(guarantees, C2spResourceFetchGuarantees):
-        raise C2spTlogVerificationError(
-            "public c2sp-tlog source must declare resource-fetch security capabilities"
-        )
-    missing = [
-        description
-        for enabled, description in (
-            (guarantees.https_only, "HTTPS-only transport"),
-            (guarantees.rejects_redirects, "redirect rejection"),
-            (
-                guarantees.validates_all_resolved_addresses,
-                "validation of every resolved address",
-            ),
-            (
-                guarantees.connects_to_validated_address,
-                "connection to a validated address",
-            ),
-            (
-                guarantees.bounds_response_during_read,
-                "response bounding during reads",
-            ),
-        )
-        if enabled is not True
-    ]
-    if missing:
-        raise C2spTlogVerificationError(
-            "public c2sp-tlog source lacks " + ", ".join(missing)
-        )
-
-
 def _positive(value: int, name: str) -> int:
     if type(value) is not int or value < 1:
         raise C2spTlogVerificationError(f"{name} must be a positive integer")
