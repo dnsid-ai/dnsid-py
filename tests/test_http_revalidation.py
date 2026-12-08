@@ -25,14 +25,17 @@ from tests.test_verification_coalescing import _manager_fixture
 
 @pytest.mark.parametrize("resource", ["jwks", "status"])
 @pytest.mark.parametrize("revalidate", [False, True])
-def test_redirects_preserve_revalidation_headers(resource, revalidate):
+def test_redirects_preserve_revalidation_headers(resource, revalidate, ec_pair):
     requests = []
 
     def handle(request):
         requests.append(request)
         if request.url.path == "/start":
             return httpx.Response(302, headers={"location": "/final"})
-        return httpx.Response(200, json={"keys": [], "state": "ACTIVE"})
+        return httpx.Response(200, json={
+            "keys": [ec_pair[1].to_dict()], "state": "ACTIVE",
+            "lastTransitionAt": "2026-10-14T00:00:00Z",
+        })
 
     transport = httpx.MockTransport(handle)
     if resource == "jwks":
@@ -52,14 +55,19 @@ def test_redirects_preserve_revalidation_headers(resource, revalidate):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("resource", ["jwks", "status", "log"])
 @pytest.mark.parametrize("revalidate", [False, True])
-async def test_async_resource_revalidation_matches_sync_and_survives_redirects(resource, revalidate):
+async def test_async_resource_revalidation_matches_sync_and_survives_redirects(
+    resource, revalidate, ec_pair,
+):
     requests = []
 
     def handle(request):
         requests.append(request)
         if resource != "log" and request.url.path == "/start":
             return httpx.Response(302, headers={"location": "/final"})
-        return httpx.Response(200, json={"keys": [], "state": "ACTIVE"})
+        return httpx.Response(200, json={
+            "keys": [ec_pair[1].to_dict()], "state": "ACTIVE",
+            "lastTransitionAt": "2026-10-14T00:00:00Z",
+        })
 
     transport = httpx.MockTransport(handle)
     if resource == "jwks":

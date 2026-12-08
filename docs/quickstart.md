@@ -271,6 +271,12 @@ except VerificationError as e:
         case VerificationCode.TLS_ERROR:
             # TLS certificate issue fetching JWKS or status
             print("TLS error on HTTPS fetch")
+        case VerificationCode.HTTP_ERROR:
+            print(f"Unexpected HTTP {e.http_status}; retryable: {e.transient}")
+        case VerificationCode.JWKS_UNAVAILABLE:
+            print("Key endpoint unavailable; verification is incomplete")
+        case VerificationCode.FETCH_POLICY_DENIED:
+            print("Fetch policy rejected the destination or URL; change input or configuration")
         case VerificationCode.STATUS_UNAVAILABLE:
             print("Status endpoint unavailable; do not treat this as revocation")
         case VerificationCode.STATUS_NOT_ACTIVE:
@@ -287,6 +293,22 @@ except VerificationError as e:
     if e.transient:
         print("Retry recommended")
 ```
+
+HTTP 408, 429, and 500–599 are retryable. Other unexpected responses, including
+404, 410, and non-200 2xx, are permanent `HTTP_ERROR` failures. HTTP 200 with
+malformed JSON, an invalid document, or an oversized decoded body raises
+`RECORD_INVALID`. Certificate, non-HTTPS, and host-redirect failures are
+permanent `TLS_ERROR`. Address policy, URL credentials/fragments, and redirect
+limits use permanent `FETCH_POLICY_DENIED`; automatic retries cannot fix them.
+
+After record authentication, runtime JWKS HTTP failures and transient identity
+failures allow status to finish within the invocation budget. A validated
+inactive status takes precedence over these replaceable errors. ACTIVE, malformed,
+or unavailable status leaves the identity error unchanged. Observed permanent
+identity failures other than runtime HTTP errors take precedence over status.
+Cancellation or deadline exhaustion takes precedence over branch errors.
+An inactive status invalidates cached ACTIVE evidence even when another error
+is returned. A returned transient error is INDETERMINATE, never verified-ACTIVE.
 
 | Exception | When It's Raised |
 |-----------|-----------------|

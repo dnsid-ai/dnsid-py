@@ -161,27 +161,72 @@ def wait_for_verification(future: Future[T]) -> T:
                 raise
 
 
-def run_concurrently(primary: Callable[[], T], secondary: Callable[[], U]) -> tuple[T, U]:
-    """Run two independent verification branches under the caller's budget.
+class _BranchCancellation(threading.Event):
+    """Internal sibling cancellation, not cancellation of the caller's invocation."""
 
-    ``secondary`` runs on a helper thread with a copy of the caller's context so
-    it inherits, and cannot extend, the invocation deadline. The first
-    definitive failure cancels the sibling through the shared budget. Error
-    precedence is fixed so callers see the same code regardless of which branch
-    settled first: primary failure, then secondary failure, then cancellation.
 
-    A cancelled sibling that is blocked inside a network call is abandoned to
-    finish on its own bounded timeout; Python cannot interrupt it.
+def _require_invocation_budget() -> None:
+    current = _budget.get()
+    if current is not None:
+        deadline, events = current
+        if time.monotonic() >= deadline or any(
+            event.is_set() for event in events if not isinstance(event, _BranchCancellation)
+        ):
+            raise BudgetExhausted()
+
+
+def _replaceable_identity_failure(error: BaseException | None) -> bool:
+    return isinstance(error, VerificationError) and (
+        error.code != VerificationCode.DEADLINE_EXCEEDED
+        and (error.code == VerificationCode.HTTP_ERROR or error.transient)
+    )
+
+
+def _inactive_status(error: BaseException | None) -> bool:
+    return (
+        isinstance(error, VerificationError)
+        and error.code == VerificationCode.STATUS_NOT_ACTIVE
+        and error.agent_state is not None
+    )
+
+
+def _secondary_precedes(
+    primary: BaseException | None, secondary: BaseException | None, *, status: bool,
+) -> bool:
+    if not _replaceable_identity_failure(primary):
+        return False
+    if status:
+        return _inactive_status(secondary)
+    # A history preload's observed integrity failure must survive a ku HTTP refusal.
+    return (
+        isinstance(secondary, VerificationError)
+        and secondary.code in {
+            VerificationCode.TLS_ERROR, VerificationCode.FETCH_POLICY_DENIED,
+            VerificationCode.RECORD_INVALID, VerificationCode.SIGNATURE_INVALID,
+            VerificationCode.KEY_AGE_EXCEEDED, VerificationCode.LOG_ERROR,
+        } and not secondary.transient
+    )
+
+
+def run_concurrently(
+    primary: Callable[[], T], secondary: Callable[[], U], *, status_precedence: bool = False,
+) -> tuple[T, U]:
+    """Run branches within one budget, preserving identity failures over status.
+
+    With status_precedence, runtime HTTP and transient identity failures wait
+    for status and yield to a validated inactive state. Integrity failures win.
+    Cancelled blocking adapters must finish on their own bounded timeout.
     """
-    cancel = threading.Event()
+    cancel = _BranchCancellation()
     context = contextvars.copy_context()
 
     def guarded_secondary() -> U:
         try:
             with verification_budget(cancelled=cancel):
                 return secondary()
-        except BaseException:
-            cancel.set()
+        except BaseException as exc:
+            if not status_precedence or _inactive_status(exc):
+                cancel.set()
             raise
 
     pool = ThreadPoolExecutor(max_workers=1)
@@ -194,39 +239,58 @@ def run_concurrently(primary: Callable[[], T], secondary: Callable[[], U]) -> tu
         with verification_budget(cancelled=cancel):
             primary_result = primary()
     except BudgetExhausted:
-        # Only the secondary can have set the flag so far. It does so before
-        # re-raising, so its future settles momentarily.
+        _require_invocation_budget()
         if cancel.is_set():
             secondary_error = future.exception()
             if secondary_error is not None and not isinstance(secondary_error, BudgetExhausted):
                 raise secondary_error
         cancel.set()
         raise
-    except BaseException:
-        cancel.set()
+    except BaseException as primary_error:
+        _require_invocation_budget()
+        if status_precedence and _replaceable_identity_failure(primary_error):
+            try:
+                wait_for_verification(future)
+            except BaseException as secondary_error:
+                _require_invocation_budget()
+                if _secondary_precedes(primary_error, secondary_error, status=True):
+                    raise secondary_error
+            _require_invocation_budget()
+        else:
+            cancel.set()
+            if future.done() and not future.cancelled():
+                observed_error = future.exception()
+                if _secondary_precedes(primary_error, observed_error, status=False):
+                    assert observed_error is not None  # noqa: S101
+                    raise observed_error
         raise
+    _require_invocation_budget()
     return primary_result, wait_for_verification(future)
 
 
 async def async_run_concurrently(
     primary: Callable[[], Awaitable[T]], secondary: Callable[[], Awaitable[U]],
+    *, status_precedence: bool = False,
 ) -> tuple[T, U]:
-    """Await native branches with the same failure precedence and worker cancellation."""
-    cancel = threading.Event()
+    """Await branches with the synchronous failure precedence and cancellation rules."""
+    cancel = _BranchCancellation()
     tasks: list[asyncio.Task[Any]] = []
     cancelled: asyncio.CancelledError | None = None
 
-    async def guarded(work: Callable[[], Awaitable[Any]]) -> Any:
+    async def guarded(work: Callable[[], Awaitable[Any]], identity: bool) -> Any:
         try:
             with verification_budget(cancelled=cancel):
                 return await work()
-        except BaseException:
-            cancel.set()
+        except BaseException as exc:
+            if not status_precedence or (
+                identity and not _replaceable_identity_failure(exc)
+            ) or (not identity and _inactive_status(exc)):
+                cancel.set()
             raise
 
     try:
-        for work in (primary, secondary):
-            coroutine = guarded(work)
+        for index, work in enumerate((primary, secondary)):
+            coroutine = guarded(work, index == 0)
             try:
                 tasks.append(asyncio.create_task(coroutine))
             except BaseException:
@@ -235,7 +299,7 @@ async def async_run_concurrently(
         pending = set(tasks)
         while pending:
             done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-            if any(task.cancelled() or task.exception() is not None for task in done):
+            if cancel.is_set() or any(task.cancelled() for task in done):
                 break
     except asyncio.CancelledError as exc:
         cancelled = exc
@@ -248,8 +312,20 @@ async def async_run_concurrently(
             await asyncio.gather(*tasks, return_exceptions=True)
         except asyncio.CancelledError as exc:
             cancelled = exc
-    # Preserve settled nested failures even when a sibling cancelled their parent.
+    _require_invocation_budget()
+    current = _budget.get()
+    sibling_cancelled = current is not None and any(
+        isinstance(event, _BranchCancellation) and event.is_set() for event in current[1]
+    )
+    if cancelled is not None and not sibling_cancelled:
+        raise cancelled
     errors = [asyncio.CancelledError() if task.cancelled() else task.exception() for task in tasks]
+    if len(errors) == 2 and _secondary_precedes(
+        errors[0], errors[1], status=status_precedence,
+    ):
+        error = errors[1]
+        assert error is not None  # noqa: S101
+        raise error
     for error in errors:
         if error is not None and not isinstance(error, (BudgetExhausted, asyncio.CancelledError)):
             raise error

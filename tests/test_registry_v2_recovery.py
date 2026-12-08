@@ -22,7 +22,7 @@ def test_rotation_resume_refuses_another_target_before_io(api, url):
     registry, provider = FakeRotationRegistry(submit_state="pending"), RotationProvider()
     manager = _manager(provider)
     hooks, _, _ = _hooks()
-    rotation = manager.rotate_operational_key(registry, idempotency_key="rotation", **hooks)
+    rotation = manager.rotate_operational_key(registry, operation_id="operation-1", idempotency_key="rotation", **hooks)
     registry.registry_config = RegistryConfig(url, api)
     registry.prepare_key_rotation = Mock(side_effect=AssertionError("network I/O"))
     registry.submit_prepared_event = Mock(side_effect=AssertionError("network I/O"))

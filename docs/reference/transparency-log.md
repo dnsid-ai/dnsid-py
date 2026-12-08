@@ -995,7 +995,11 @@ from dnsid.c2sp_tlog import ManagedIssuanceRegistry
 
 *Bases:* `Protocol`
 
-The existing registry preparation and exact-byte submission surface.
+Registry preparation and exact-byte submission surface.
+
+Low-level keys are required on v1 and optional/unused on v2. Managed
+coordinators persist a separate operation_id on both APIs, with the exact
+signed bytes and registry/stream/key bindings. v2 needs no idempotency_key.
 
 **Attributes:**
 
@@ -1004,7 +1008,7 @@ The existing registry preparation and exact-byte submission surface.
 ### `prepare_issuance`
 
 ```python
-ManagedIssuanceRegistry.prepare_issuance(domain: str, idempotency_key: str) -> PreparedRegistryEvent
+ManagedIssuanceRegistry.prepare_issuance(domain: str, idempotency_key: str = '') -> PreparedRegistryEvent
 ```
 
 Return untrusted, partially signed bytes.
@@ -1012,7 +1016,7 @@ Return untrusted, partially signed bytes.
 ### `submit_prepared_event`
 
 ```python
-ManagedIssuanceRegistry.submit_prepared_event(domain: str, entry_bytes: bytes, idempotency_key: str, *, search: SubmissionSearch | None = None) -> SubmissionResult
+ManagedIssuanceRegistry.submit_prepared_event(domain: str, entry_bytes: bytes, idempotency_key: str = '', *, search: SubmissionSearch | None = None) -> SubmissionResult
 ```
 
 Submit exactly the persisted bytes.
@@ -1023,7 +1027,10 @@ Submit exactly the persisted bytes.
 from dnsid.c2sp_tlog import ManagedIssuanceState
 ```
 
-Recovery record bound to the registry URL/API and exact completed bytes.
+Recovery record bound to operation_id, registry, keys, and exact bytes.
+
+operation_id is required on both APIs and remains fixed through recovery.
+idempotency_key is separate transport metadata required only on v1.
 
 ## `ManagedIssuanceStore`
 
@@ -1376,13 +1383,15 @@ from dnsid.c2sp_tlog import begin_managed_issuance
 ```
 
 ```python
-begin_managed_issuance(*, domain: str, governance_id: str, log_reference: str, entity_public_key: JWK, key_provider: KeyProvider, registry_client: ManagedIssuanceRegistry, idempotency_key: str, store: ManagedIssuanceStore, set_activation_blocked: Callable[[bool], None], log_registry: LogRegistry | None = None) -> ManagedIssuanceState
+begin_managed_issuance(*, domain: str, governance_id: str, log_reference: str, entity_public_key: JWK, key_provider: KeyProvider, registry_client: ManagedIssuanceRegistry, operation_id: str = '', idempotency_key: str = '', store: ManagedIssuanceStore, set_activation_blocked: Callable[[bool], None], log_registry: LogRegistry | None = None) -> ManagedIssuanceState
 ```
 
 Persist intent, validate preparation, countersign, persist, and submit.
 
 The caller holds exclusive storage ownership across the entire invocation.
-An existing operation must be resumed, never prepared under a new key.
+operation_id is required on both APIs, independently of idempotency_key.
+v1 additionally requires a valid transport key; v2 does not.
+An existing operation must be resumed, never prepared under a new identifier.
 v2 requires log_registry to build a verified search of the saved stream.
 
 ## `c2sp_envelope_to_event`

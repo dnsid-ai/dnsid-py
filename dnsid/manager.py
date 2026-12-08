@@ -252,6 +252,7 @@ class IdentityManager:
             _PrivateCache(deps.cache) if deps.cache is not None else _InMemoryCache()
         )
         self._coordination_lock = threading.Lock()
+        self._status_generations: dict[str, int] = {}
         self._close_lock = threading.Lock()
         self._verification_futures: dict[str, Future[VerifiedDomain]] = {}
         self._refresh_futures: dict[str, Future[VerifiedDomain]] = {}
@@ -747,7 +748,8 @@ class IdentityManager:
         self,
         registry_client: AbstractRegistryClient,
         *,
-        idempotency_key: str,
+        operation_id: str = "",
+        idempotency_key: str = "",
         persist_rotation: KeyRotationPersistenceHook,
         set_application_signing_paused: ApplicationSigningPauseHook,
         target_key_provider: KeyProvider | None = None,
@@ -759,9 +761,10 @@ class IdentityManager:
 
         Complete signed entry bytes are persisted before submission, then new
         application signing is paused. Every submission and local activation
-        transition is persisted. The exact bytes and idempotency key are
-        reused by :meth:`resume_key_rotation` after a crash or indeterminate
-        result. Signing resumes only after accepted submission, idempotent key
+        transition is persisted. operation_id and exact bytes remain unchanged
+        through :meth:`resume_key_rotation` after a crash or indeterminate result.
+        v1 additionally retains its transport idempotency_key; v2 needs none.
+        Signing resumes only after accepted submission, idempotent key
         activation/supersession, and durable activation state.
 
         Args:
@@ -772,9 +775,10 @@ class IdentityManager:
             previous_provider_reference: Stable old-provider reference for cross-provider recovery.
             target_provider_reference: Stable target reference, saved before submission.
             registry_client: Client implementing the registry rotation API.
-            idempotency_key: Caller-chosen key making preparation and
-                submission retry-safe; reuse it for every retry of this
-                rotation.
+            operation_id: Required durable local operation identifier on both
+                APIs. It remains fixed through retries and recovery.
+            idempotency_key: Required v1 transport key for preparation and
+                submission. May equal operation_id. Optional and unused on v2.
             persist_rotation: Mandatory durable persistence hook. It receives
                 an isolated copy of every recoverable state transition.
             set_application_signing_paused: Mandatory hook that enforces the
@@ -784,7 +788,8 @@ class IdentityManager:
             The latest durable recovery state.
 
         Raises:
-            ArgumentError: If a mandatory hook, key, or idempotency key is invalid.
+            ArgumentError: If a hook, key, operation_id, or required v1
+                idempotency_key is missing or invalid.
             ValidationError: If registry preparation is invalid.
             ManagedKeyRotationSubmissionError: If pausing, submission, or submission
                 persistence fails; carries the latest recovery state.
@@ -808,7 +813,10 @@ class IdentityManager:
         management = _registry_target(registry_client)
         search = _submission_search(registry_client, self._log_registry, lr, domain)
         self._validate_rotation_hooks(persist_rotation, set_application_signing_paused)
-        self._validate_rotation_idempotency_key(idempotency_key)
+        if not isinstance(operation_id, str) or not operation_id.strip():
+            raise ArgumentError("managed key rotation requires operation_id")
+        if management.api == "v1":
+            self._validate_rotation_idempotency_key(idempotency_key)
 
         key_provider = self._require_operational_key_provider("rotate_operational_key")
         previous_key = key_provider.signing_key()
@@ -884,6 +892,7 @@ class IdentityManager:
             previous_public_key=previous_key,
             entry_hash=hashlib.sha256(final_bytes).hexdigest(),
             idempotency_key=idempotency_key,
+            operation_id=operation_id,
             application_signing_paused=True,
             previous_provider_reference=previous_provider_reference,
             new_provider_reference=target_provider_reference,
@@ -937,8 +946,11 @@ class IdentityManager:
 
         Validates the persisted bytes, hash, identity, log, and key bindings
         before any network or key mutation. Pending state reuses the exact
-        bytes and idempotency key. Accepted state verifies fresh publication
-        evidence, then performs idempotent local reconciliation.
+        bytes and operation_id, plus the transport idempotency_key on v1.
+        v2 recovery does not require idempotency_key. A missing operation_id
+        is rejected on either API, never inferred from a transport key.
+        Accepted state verifies fresh publication evidence, then performs
+        idempotent local reconciliation.
         Activated-but-paused state restores the signer before releasing the
         signing pause and persisting completion, without network calls.
         Activated state with signing resumed is terminal: resume restores the
@@ -1331,7 +1343,10 @@ class IdentityManager:
             or not rotation.entry_hash
         ):
             raise ArgumentError("complete persisted key-rotation state is required")
-        self._validate_rotation_idempotency_key(rotation.idempotency_key)
+        if not isinstance(rotation.operation_id, str) or not rotation.operation_id.strip():
+            raise ArgumentError("managed key rotation requires operation_id")
+        if rotation.registry_api != "v2":
+            self._validate_rotation_idempotency_key(rotation.idempotency_key)
         if rotation.domain != self._local_identity.domain:
             raise ValidationError("persisted rotation belongs to a different domain")
         if rotation.log_reference != self._local_identity.log_ref:
@@ -1409,10 +1424,9 @@ class IdentityManager:
 
     @staticmethod
     def _validate_rotation_idempotency_key(value: str) -> None:
-        if not value or value != value.strip() or len(value.encode("utf-8")) > 200:
-            raise ArgumentError(
-                "idempotency_key must be 1 to 200 bytes without surrounding whitespace"
-            )
+        from .registry_client import _validate_tlog_idempotency_key
+
+        _validate_tlog_idempotency_key(value)
 
     @classmethod
     def _persist_rotation(
@@ -1477,13 +1491,25 @@ class IdentityManager:
         ``result.requires_log_check()`` and call ``verify_log_evidence()``
         before such operations.
 
-        Status availability: a transport-level failure fetching the su
-        endpoint (DNS, connect, TLS handshake, 5xx) raises STATUS_UNAVAILABLE
-        with ``transient=True`` — the identity's status is indeterminate, not
-        failed. A reachable endpoint returning a non-ACTIVE state raises
-        STATUS_NOT_ACTIVE. When the record carries ``fl=mtls``, the certificate
-        from the current peer connection is checked on every invocation,
-        including identity-cache hits.
+        Network and interrupted body-read failures raise JWKS_UNAVAILABLE for
+        key endpoints or STATUS_UNAVAILABLE for status, both transient. Certificate,
+        non-HTTPS, and host-redirect failures raise permanent TLS_ERROR. Address
+        policy, URL credentials/fragments, and redirect-count exhaustion raise
+        permanent FETCH_POLICY_DENIED. Unexpected HTTP
+        responses raise HTTP_ERROR with ``http_status``; only 408, 429, and
+        500–599 are transient. Invalid HTTP 200 documents raise RECORD_INVALID.
+
+        After record authentication, runtime JWKS HTTP_ERROR and any transient
+        identity failure wait for status within the invocation budget. A validated
+        non-ACTIVE state takes precedence over these replaceable failures.
+        Otherwise the identity error is retained. Observed permanent identity
+        failures other than runtime HTTP_ERROR take precedence over status.
+        Caller cancellation and deadline exhaustion take precedence over both.
+        Any validated inactive status invalidates cached ACTIVE evidence,
+        including evidence held by older workers, regardless of the returned error.
+
+        When the record carries ``fl=mtls``, the current peer certificate is
+        checked on every invocation, including identity-cache hits.
 
         Args:
             domain: FQDN of the identity to verify.
@@ -1950,7 +1976,7 @@ class IdentityManager:
         import copy
 
         if status.state != "ACTIVE":
-            self._cache.evict(domain)
+            self._invalidate_active_evidence(domain)
             raise VerificationError(
                 VerificationCode.STATUS_NOT_ACTIVE,
                 f"identity is not ACTIVE: {status.state}",
@@ -1976,6 +2002,8 @@ class IdentityManager:
     def _verify_domain_uncached(
         self, domain: str, *, revalidate: bool = False,
     ) -> VerifiedDomain:
+        with self._coordination_lock:
+            status_generation = self._status_generations.get(domain, 0)
         # -- Step 1: Fetch and parse the _dnsid TXT record ----------------
         dns_acquired_at = _now()  # Lookup start conservatively bounds response acquisition.
         try:
@@ -2005,16 +2033,14 @@ class IdentityManager:
         )
         signing_key = self._authenticate_record(record, ek_jwks)
 
-        # sg is authenticated: record-derived locations (ku, lr, su) may now be
-        # followed. The ku/lifecycle-log branch and the status fetch are
-        # independent, so they run concurrently; the first definitive failure
-        # cancels the sibling and error precedence is fixed (identity > status
-        # > cancellation). Both must succeed before any result is built.
+        # Follow record-derived locations only after sg authentication.
+        # Runtime HTTP and transient failures wait for status; integrity failures win.
         (jwks, tls_cert, log_reader, key_bound_at), status = run_concurrently(
             lambda: self._verify_identity_evidence(
                 domain, record, ek_jwks, signing_key, revalidate=revalidate,
             ),
-            lambda: self._fetch_active_status(record.su, revalidate=revalidate),
+            lambda: self._fetch_active_status(domain, record.su, revalidate=revalidate),
+            status_precedence=True,
         )
 
         result = VerifiedDomain(
@@ -2034,12 +2060,14 @@ class IdentityManager:
             record_signing_jwks=ek_jwks,
             record_signing_tls_cert=ek_tls_cert,
         )
-        return self._cache_verification(result)
+        return self._cache_verification(result, status_generation=status_generation)
 
     @async_verification_operation
     async def _async_verify_domain_uncached(
         self, domain: str, *, revalidate: bool = False, cache_result: bool = True,
     ) -> VerifiedDomain:
+        with self._coordination_lock:
+            status_generation = self._status_generations.get(domain, 0)
         dns_acquired_at = _now()
         if isinstance(self._dns_resolver, AsyncDNSResolver):
             read = self._dns_resolver.async_fetch_txt(f"_dnsid.{domain}")
@@ -2074,7 +2102,8 @@ class IdentityManager:
             lambda: self._async_verify_identity_evidence(
                 domain, record, ek_jwks, signing_key, revalidate=revalidate,
             ),
-            lambda: self._async_fetch_active_status(record.su, revalidate=revalidate),
+            lambda: self._async_fetch_active_status(domain, record.su, revalidate=revalidate),
+            status_precedence=True,
         )
         return self._cache_verification(VerifiedDomain(
             domain=domain,
@@ -2092,7 +2121,7 @@ class IdentityManager:
             log_reader=log_reader,
             record_signing_jwks=ek_jwks,
             record_signing_tls_cert=ek_tls_cert,
-        ), cache_result=cache_result)
+        ), cache_result=cache_result, status_generation=status_generation)
 
     def _record_from_dns(
         self, domain: str, records: list[TXTRecord], dnssec_state: DNSSECState,
@@ -2194,12 +2223,18 @@ class IdentityManager:
 
     def _cache_verification(
         self, result: VerifiedDomain, *, cache_result: bool = True,
+        status_generation: int,
     ) -> VerifiedDomain:
         self._require_fresh_evidence(result, fresh_dns_lookup=True)
-        # Private zero-TTL retries must not overwrite a concurrent explicit refresh.
-        if not cache_result:
-            return result
         with self._coordination_lock:
+            if self._status_generations.get(result.domain, 0) != status_generation:
+                raise VerificationError(
+                    VerificationCode.STATUS_UNAVAILABLE,
+                    "identity invalidated during verification", transient=True,
+                )
+            # Private zero-TTL retries must not overwrite a concurrent explicit refresh.
+            if not cache_result:
+                return result
             if result.dns_ttl > 0:
                 self._cache.put(result.domain, result)
             else:
@@ -2256,9 +2291,8 @@ class IdentityManager:
 
         # The lifecycle history depends only on the sg-authenticated lr and the
         # ek signing key, not on ku contents, so readers that support it warm
-        # their history concurrently with the ku fetch. Error precedence is
-        # unchanged: a ku failure wins, then the log failure that
-        # verify_bilateral_binding would have raised anyway.
+        # their history concurrently with the ku fetch. Observed log integrity
+        # failures take precedence over HTTP refusals and transient ku failures.
         preload = getattr(log_reader, "preload_history", None)
         (jwks, tls_cert), _ = run_concurrently(
             lambda: self._fetch_key_set(record.ku, allowed_host=domain, revalidate=revalidate),
@@ -2339,18 +2373,29 @@ class IdentityManager:
                 f"signing key exceeds maximum key age {record.ka}",
             )
 
-    def _fetch_active_status(self, su: str, *, revalidate: bool = False) -> Any:
-        """Post-sg status branch (Step 7): fetch su and require ACTIVE."""
-        return self._require_active_status(self._fetch_status(su, revalidate=revalidate))
-
-    async def _async_fetch_active_status(self, su: str, *, revalidate: bool = False) -> Any:
+    def _fetch_active_status(
+        self, domain: str, su: str, *, revalidate: bool = False,
+    ) -> Any:
+        """Fetch validated status and invalidate older ACTIVE evidence if inactive."""
         return self._require_active_status(
-            await self._async_fetch_status(su, revalidate=revalidate),
+            domain, self._fetch_status(su, revalidate=revalidate),
         )
 
-    @staticmethod
-    def _require_active_status(status: Any) -> Any:
+    async def _async_fetch_active_status(
+        self, domain: str, su: str, *, revalidate: bool = False,
+    ) -> Any:
+        return self._require_active_status(
+            domain, await self._async_fetch_status(su, revalidate=revalidate),
+        )
+
+    def _invalidate_active_evidence(self, domain: str) -> None:
+        with self._coordination_lock:
+            self._status_generations[domain] = self._status_generations.get(domain, 0) + 1
+            self._cache.evict(domain)
+
+    def _require_active_status(self, domain: str, status: Any) -> Any:
         if status.state != "ACTIVE":
+            self._invalidate_active_evidence(domain)
             raise VerificationError(
                 VerificationCode.STATUS_NOT_ACTIVE,
                 f"identity is not ACTIVE: {status.state}",
@@ -2407,47 +2452,49 @@ class IdentityManager:
         *, revalidate: bool = False,
     ) -> tuple[JWKS, Any]:
         """Fetch a JWKS pinned to an exact host or DNS domain boundary."""
-        if self._https_fetcher is not None:
-            from ._crypto import jwk_from_dict
+        with _verification_fetch_boundary(VerificationCode.JWKS_UNAVAILABLE):
+            if self._https_fetcher is not None:
+                from ._https_client import _parse_jwks_document
 
-            raw_jwks, tls_cert = self._https_fetcher.fetch_strict_json(
-                uri, allowed_host=allowed_host, domain_boundary=domain_boundary,
+                raw_jwks, tls_cert = self._https_fetcher.fetch_strict_json(
+                    uri, allowed_host=allowed_host, domain_boundary=domain_boundary,
+                    revalidate=revalidate,
+                )
+                return _parse_jwks_document(raw_jwks), tls_cert
+            kwargs = {"domain_boundary": True} if domain_boundary else {}
+            return _fetch_jwks(
+                uri,
+                allowed_host=allowed_host,
+                transport=self._transport_config,
+                client=self._http_client,
                 revalidate=revalidate,
+                **kwargs,
             )
-            return JWKS(keys=[jwk_from_dict(k) for k in raw_jwks.get("keys", [])]), tls_cert
-        kwargs = {"domain_boundary": True} if domain_boundary else {}
-        return _fetch_jwks(
-            uri,
-            allowed_host=allowed_host,
-            transport=self._transport_config,
-            client=self._http_client,
-            revalidate=revalidate,
-            **kwargs,
-        )
 
     async def _async_fetch_key_set(
         self, uri: str, allowed_host: str, domain_boundary: bool = False,
         *, revalidate: bool = False,
     ) -> tuple[JWKS, Any]:
-        if isinstance(self._https_fetcher, AsyncHTTPSFetcher):
-            from ._crypto import jwk_from_dict
+        with _verification_fetch_boundary(VerificationCode.JWKS_UNAVAILABLE):
+            if isinstance(self._https_fetcher, AsyncHTTPSFetcher):
+                from ._https_client import _parse_jwks_document
 
-            raw, tls_cert = await self._https_fetcher.async_fetch_strict_json(
+                raw, tls_cert = await self._https_fetcher.async_fetch_strict_json(
+                    uri, allowed_host=allowed_host, domain_boundary=domain_boundary,
+                    revalidate=revalidate,
+                )
+                return _parse_jwks_document(raw), tls_cert
+            if self._https_fetcher is not None:
+                return await self._async_run_blocking(
+                    lambda: self._fetch_key_set(
+                        uri, allowed_host, domain_boundary, revalidate=revalidate,
+                    ),
+                )
+            return await async_fetch_jwks(
                 uri, allowed_host=allowed_host, domain_boundary=domain_boundary,
+                client=self._async_http_clients.get(),
                 revalidate=revalidate,
             )
-            return JWKS(keys=[jwk_from_dict(k) for k in raw.get("keys", [])]), tls_cert
-        if self._https_fetcher is not None:
-            return await self._async_run_blocking(
-                lambda: self._fetch_key_set(
-                    uri, allowed_host, domain_boundary, revalidate=revalidate,
-                ),
-            )
-        return await async_fetch_jwks(
-            uri, allowed_host=allowed_host, domain_boundary=domain_boundary,
-            client=self._async_http_clients.get(),
-            revalidate=revalidate,
-        )
 
     async def _async_fetch_status(self, su: str, *, revalidate: bool = False) -> Any:
         if (self._https_fetcher is not None
@@ -2455,7 +2502,7 @@ class IdentityManager:
             return await self._async_run_blocking(
                 lambda: self._fetch_status(su, revalidate=revalidate),
             )
-        with _status_fetch_boundary():
+        with _verification_fetch_boundary(VerificationCode.STATUS_UNAVAILABLE):
             if isinstance(self._https_fetcher, AsyncHTTPSFetcher):
                 from ._https_client import _parse_agent_status_from_dict
 
@@ -2477,17 +2524,13 @@ class IdentityManager:
     def _fetch_status(self, su: str, *, revalidate: bool = False) -> Any:
         """Fetch the status endpoint using the injected HTTPSFetcher or the default transport.
 
-        A transport-level fetch failure (DNS, connect, TLS handshake, 5xx)
-        raises StatusUnavailable (transient): the identity's status is
-        indeterminate, not failed.  Non-transient failures (e.g. a disallowed
-        redirect or an invalid status document) keep their original codes.
-
-        The HTTPSFetcher contract requires network errors to be raised as
-        VerificationError(DNS_RESOLUTION) with transient=True; DNS_RESOLUTION
-        is additionally remapped even without the flag, so an injected fetcher
-        that omits it cannot leak a raw network error past this taxonomy.
+        Network and interrupted reads raise transient STATUS_UNAVAILABLE.
+        HTTP_ERROR retains its HTTP status and retry mapping. TLS_ERROR and
+        FETCH_POLICY_DENIED are permanent; malformed documents are RECORD_INVALID.
+        Legacy injected DNS_RESOLUTION errors map to STATUS_UNAVAILABLE without
+        changing HTTP or TLS failures into availability failures.
         """
-        with _status_fetch_boundary():
+        with _verification_fetch_boundary(VerificationCode.STATUS_UNAVAILABLE):
             if self._https_fetcher is not None:
                 from ._https_client import _parse_agent_status_from_dict
 
@@ -2699,25 +2742,26 @@ def sign_event_with_provider(
 
 
 @contextmanager
-def _status_fetch_boundary() -> Iterator[None]:
+def _verification_fetch_boundary(unavailable: VerificationCode) -> Iterator[None]:
+    from ._https_client import _http_error, _transport_error
+
     try:
         yield
     except VerificationError as exc:
-        if exc.code == VerificationCode.DEADLINE_EXCEEDED:
-            raise
-        if exc.transient or exc.code == VerificationCode.DNS_RESOLUTION:
-            raise VerificationError(
-                VerificationCode.STATUS_UNAVAILABLE,
-                f"status endpoint unavailable: {exc}",
-                transient=True,
-                cause=exc,
-            ) from exc
+        if exc.code == VerificationCode.DNS_RESOLUTION:
+            raise _transport_error("verification endpoint", exc, unavailable) from exc
+        if exc.code in (VerificationCode.TLS_ERROR, VerificationCode.FETCH_POLICY_DENIED):
+            exc.transient = False
+        elif exc.code == VerificationCode.HTTP_ERROR and exc.http_status is not None:
+            exc.transient = exc.http_status in (408, 429) or 500 <= exc.http_status <= 599
         raise
-    except ValidationError as exc:
+    except httpx.HTTPStatusError as exc:
+        raise _http_error(str(exc.request.url), exc.response.status_code) from exc
+    except (httpx.TransportError, OSError) as exc:
+        raise _transport_error("verification endpoint", exc, unavailable) from exc
+    except (ValidationError, ValueError, TypeError, AttributeError) as exc:
         raise VerificationError(
-            VerificationCode.RECORD_INVALID,
-            "invalid agent status document",
-            cause=exc,
+            VerificationCode.RECORD_INVALID, "invalid verification response", cause=exc,
         ) from exc
 
 

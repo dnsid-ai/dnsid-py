@@ -206,7 +206,7 @@ class TestRotateOperationalKey:
         with pytest.raises(ArgumentError, match="persistence hook"):
             manager.rotate_operational_key(
                 registry,
-                idempotency_key="idem-1",
+                operation_id="operation-1", idempotency_key="idem-1",
                 persist_rotation=None,  # type: ignore[arg-type]
                 set_application_signing_paused=lambda _: None,
             )
@@ -231,7 +231,7 @@ class TestRotateOperationalKey:
         with pytest.raises(ManagedKeyRotationSubmissionError) as excinfo:
             manager.rotate_operational_key(
                 registry,
-                idempotency_key="idem-1",
+                operation_id="operation-1", idempotency_key="idem-1",
                 persist_rotation=persist,
                 set_application_signing_paused=pause,
             )
@@ -246,7 +246,7 @@ class TestRotateOperationalKey:
         hooks, persisted, pauses = _hooks()
 
         result = manager.rotate_operational_key(
-            registry, idempotency_key="idem-1", **hooks
+            registry, operation_id="operation-1", idempotency_key="idem-1", **hooks
         )
 
         assert result.activated is True
@@ -280,7 +280,7 @@ class TestRotateOperationalKey:
         hooks, _, _ = _hooks()
 
         result = manager.rotate_operational_key(
-            registry, idempotency_key="idem-1", **hooks
+            registry, operation_id="operation-1", idempotency_key="idem-1", **hooks
         )
 
         event = parse_c2sp_event_entry(result.entry_bytes)
@@ -295,7 +295,7 @@ class TestRotateOperationalKey:
         hooks, _, pauses = _hooks()
 
         result = manager.rotate_operational_key(
-            registry, idempotency_key="idem-1", **hooks
+            registry, operation_id="operation-1", idempotency_key="idem-1", **hooks
         )
 
         assert result.activated is False
@@ -358,7 +358,7 @@ class TestRotateOperationalKey:
 
         manager.rotate_operational_key(
             registry,
-            idempotency_key="idem-1",
+            operation_id="operation-1", idempotency_key="idem-1",
             persist_rotation=persist,
             set_application_signing_paused=pause,
         )
@@ -395,7 +395,7 @@ class TestRotateOperationalKey:
 
         with pytest.raises(ManagedKeyRotationSubmissionError) as excinfo:
             manager.rotate_operational_key(
-                registry, idempotency_key="idem-1", **hooks
+                registry, operation_id="operation-1", idempotency_key="idem-1", **hooks
             )
 
         recovery = excinfo.value.rotation
@@ -423,7 +423,7 @@ class TestRotateOperationalKey:
         with pytest.raises(ManagedKeyRotationSubmissionError) as excinfo:
             manager.rotate_operational_key(
                 registry,
-                idempotency_key="idem-1",
+                operation_id="operation-1", idempotency_key="idem-1",
                 persist_rotation=persist,
                 set_application_signing_paused=lambda _: None,
             )
@@ -449,7 +449,7 @@ class TestRotateOperationalKey:
         with pytest.raises(ManagedKeyRotationActivationError):
             manager.rotate_operational_key(
                 registry,
-                idempotency_key="idem-1",
+                operation_id="operation-1", idempotency_key="idem-1",
                 persist_rotation=persist,
                 set_application_signing_paused=lambda _: None,
             )
@@ -486,7 +486,7 @@ class TestRotateOperationalKey:
         with pytest.raises(ManagedKeyRotationActivationError) as excinfo:
             manager.rotate_operational_key(
                 registry,
-                idempotency_key="idem-1",
+                operation_id="operation-1", idempotency_key="idem-1",
                 persist_rotation=persist,
                 set_application_signing_paused=pause,
             )
@@ -513,7 +513,7 @@ class TestRotateOperationalKey:
         manager = _manager(provider)
         hooks, _, pauses = _hooks()
         rotation = manager.rotate_operational_key(
-            registry, idempotency_key="idem-1", **hooks
+            registry, operation_id="operation-1", idempotency_key="idem-1", **hooks
         )
         rotation.entry_bytes = b"x" + rotation.entry_bytes[1:]
         calls_before = len(registry.submit_calls)
@@ -531,7 +531,7 @@ class TestRotateOperationalKey:
         manager = _manager(provider)
         hooks, _, pauses = _hooks()
         rotation = manager.rotate_operational_key(
-            registry, idempotency_key="idem-1", **hooks
+            registry, operation_id="operation-1", idempotency_key="idem-1", **hooks
         )
         swapped = "c2sp-tlog:testnet:https://other.example#instance_BBBBBBBBBBBBBBBBBBBBBB"
         rotation.log_reference = swapped
@@ -557,7 +557,7 @@ class TestRotateOperationalKey:
 
         with pytest.raises(ManagedKeyRotationSubmissionError) as excinfo:
             _manager(provider).rotate_operational_key(
-                WrongKeyRegistry(), idempotency_key="idem-1", **hooks
+                WrongKeyRegistry(), operation_id="operation-1", idempotency_key="idem-1", **hooks
             )
 
         assert excinfo.value.retry_same_bytes is False
@@ -570,7 +570,7 @@ class TestRotateOperationalKey:
         hooks, _, _ = _hooks()
 
         result = manager.rotate_operational_key(
-            registry, idempotency_key="idem-1", **hooks
+            registry, operation_id="operation-1", idempotency_key="idem-1", **hooks
         )
         result = manager.resume_key_rotation(registry, result, **hooks)
 
@@ -585,7 +585,7 @@ class TestRotateOperationalKey:
         hooks, _, _ = _hooks()
 
         result = manager.rotate_operational_key(
-            registry, idempotency_key="idem-1", **hooks
+            registry, operation_id="operation-1", idempotency_key="idem-1", **hooks
         )
         registry.submit_state = "rejected"
         with pytest.raises(ManagedKeyRotationSubmissionError, match="rejected"):
@@ -600,7 +600,7 @@ class TestRotateOperationalKey:
         hooks, _, _ = _hooks()
 
         result = manager.rotate_operational_key(
-            registry, idempotency_key="idem-1", **hooks
+            registry, operation_id="operation-1", idempotency_key="idem-1", **hooks
         )
         accepted = SubmissionResult(
             state="accepted", entry_hash=result.entry_hash, key_id=result.new_kid,
@@ -617,7 +617,7 @@ class TestRotateOperationalKey:
         hooks, _, _ = _hooks()
 
         result = manager.rotate_operational_key(
-            registry, idempotency_key="idem-1", **hooks
+            registry, operation_id="operation-1", idempotency_key="idem-1", **hooks
         )
         # The pending result carries entry_hash "h"; an accepted result for a
         # DIFFERENT entry must not complete this rotation.
@@ -635,7 +635,7 @@ class TestRotateOperationalKey:
 
         with pytest.raises(ManagedKeyRotationSubmissionError, match="rejected"):
             manager.rotate_operational_key(
-                registry, idempotency_key="idem-1", **hooks
+                registry, operation_id="operation-1", idempotency_key="idem-1", **hooks
             )
 
         assert provider.active_kid == "ku-1"
@@ -653,7 +653,7 @@ class TestRotateOperationalKey:
 
         with pytest.raises(ManagedKeyRotationSubmissionError, match="invalid"):
             manager.rotate_operational_key(
-                WrongHashRegistry(), idempotency_key="idem-1", **hooks
+                WrongHashRegistry(), operation_id="operation-1", idempotency_key="idem-1", **hooks
             )
 
         assert provider.active_kid == "ku-1"
@@ -675,7 +675,7 @@ class TestRotateOperationalKey:
         manager = _manager(provider)
         hooks, saved, pauses = _hooks()
         with pytest.raises(C2spTlogParseError, match="mismatch"):
-            manager.rotate_operational_key(registry, idempotency_key="idem-1", **hooks)
+            manager.rotate_operational_key(registry, operation_id="operation-1", idempotency_key="idem-1", **hooks)
         assert not registry.submit_calls and not saved and not pauses
         assert provider.active_kid == "ku-1"
         assert provider.superseded == []
@@ -698,7 +698,7 @@ class TestRotateOperationalKey:
 
         with pytest.raises(Exception):
             manager.rotate_operational_key(
-                TamperingRegistry(), idempotency_key="idem-1", **hooks
+                TamperingRegistry(), operation_id="operation-1", idempotency_key="idem-1", **hooks
             )
 
         assert provider.active_kid == "ku-1"

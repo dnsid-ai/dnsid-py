@@ -34,7 +34,7 @@ def test_invalid_source_fails_before_recovery_actions(state, source):
     with _manager(target) as manager:
         manager._key_provider = previous
         rotation = manager.rotate_operational_key(
-            registry, idempotency_key="rotation", **hooks, **_providers(target),
+            registry, operation_id="operation-1", idempotency_key="rotation", **hooks, **_providers(target),
         )
     if state == "accepted":
         rotation = replace(rotation, submission=SubmissionResult(
@@ -72,7 +72,7 @@ def test_absent_source_cannot_activate_pending_target(accepted):
     with _manager(target) as manager:
         manager._key_provider = previous
         rotation = manager.rotate_operational_key(
-            registry, idempotency_key="rotation", **hooks, **_providers(target),
+            registry, operation_id="operation-1", idempotency_key="rotation", **hooks, **_providers(target),
         )
         previous.supersede(rotation.previous_kid, allow_active=True)
         if accepted:
@@ -93,7 +93,7 @@ def test_activated_record_requires_saved_acceptance():
     registry = FakeRotationRegistry()
     hooks, _, pauses = _hooks()
     with _manager(provider) as manager:
-        rotation = manager.rotate_operational_key(registry, idempotency_key="rotation", **hooks)
+        rotation = manager.rotate_operational_key(registry, operation_id="operation-1", idempotency_key="rotation", **hooks)
         invalid = replace(rotation, submission=None, application_signing_paused=True)
         with pytest.raises(ManagedKeyRotationActivationError):
             manager.resume_key_rotation(registry, invalid, **hooks)
@@ -110,7 +110,7 @@ def test_same_provider_crash_between_activation_and_supersession():
     with _manager(provider) as manager:
         with pytest.raises(ManagedKeyRotationActivationError):
             manager.rotate_operational_key(
-                registry, idempotency_key="rotation", **hooks
+                registry, operation_id="operation-1", idempotency_key="rotation", **hooks
             )
     accepted = saved[-1]
     assert accepted.submission.accepted and not accepted.activated
@@ -157,7 +157,7 @@ def test_cross_provider_unpause_failure_recovers_with_explicit_source(
         manager._key_provider = previous
         with pytest.raises(ManagedKeyRotationActivationError) as error:
             manager.rotate_operational_key(
-                registry, idempotency_key="rotation", **_providers(target),
+                registry, operation_id="operation-1", idempotency_key="rotation", **_providers(target),
                 **(hooks | {"set_application_signing_paused": fail_unpause}),
             )
         rotation = error.value.rotation
@@ -205,7 +205,7 @@ def test_empty_kms_target_generates_pending_key_and_recovers(algorithm):
         registry = Registry("pending")
         registry.previous_kid = previous.signing_key().kid
         rotation = manager.rotate_operational_key(
-            registry, idempotency_key="rotation", target_algorithm=algorithm,
+            registry, operation_id="operation-1", idempotency_key="rotation", target_algorithm=algorithm,
             **hooks, **_providers(target),
         )
         assert not target.list_key_ids()
@@ -239,7 +239,7 @@ def test_empty_target_algorithm_is_checked_before_generation():
         registry = FakeRotationRegistry()
         with pytest.raises(ArgumentError, match="selected algorithm"):
             manager.rotate_operational_key(
-                registry, idempotency_key="rotation", **hooks, **_providers(target)
+                registry, operation_id="operation-1", idempotency_key="rotation", **hooks, **_providers(target)
             )
     target.generate_key.assert_not_called()
     assert not registry.prepare_calls and not registry.submit_calls and not saved and not pauses
@@ -257,7 +257,7 @@ def test_recovery_does_not_hide_provider_access_errors(provider, error):
     with _manager(target) as manager:
         manager._key_provider = previous
         rotation = manager.rotate_operational_key(
-            registry, idempotency_key="rotation", **hooks, **_providers(target)
+            registry, operation_id="operation-1", idempotency_key="rotation", **hooks, **_providers(target)
         )
         selected = previous if provider == "source" else target
         selected.signing_key = Mock(side_effect=error)
@@ -283,7 +283,7 @@ def test_target_algorithm_is_checked_before_generation(algorithm):
         manager._key_provider = previous
         with pytest.raises(ArgumentError, match="selected algorithm"):
             manager.rotate_operational_key(
-                registry, idempotency_key="rotation", target_algorithm=algorithm,
+                registry, operation_id="operation-1", idempotency_key="rotation", target_algorithm=algorithm,
                 **hooks, **_providers(target),
             )
     target.generate_key.assert_not_called()
@@ -302,7 +302,7 @@ def test_unexpected_generated_algorithm_is_rejected_before_preparation():
         manager._key_provider = previous
         with pytest.raises(ValidationError, match="generated key"):
             manager.rotate_operational_key(
-                registry, idempotency_key="rotation", **hooks, **_providers(target),
+                registry, operation_id="operation-1", idempotency_key="rotation", **hooks, **_providers(target),
             )
     assert not registry.prepare_calls and not registry.submit_calls and not saved and not pauses
 
@@ -327,7 +327,7 @@ def test_explicit_cross_algorithm_rotation_and_recovery():
         registry = Registry("pending")
         registry.previous_kid = previous.signing_key().kid
         rotation = manager.rotate_operational_key(
-            registry, idempotency_key="rotation", target_algorithm="ES256",
+            registry, operation_id="operation-1", idempotency_key="rotation", target_algorithm="ES256",
             **hooks, **_providers(target),
         )
         assert previous.signing_key().signature_alg() == "EdDSA"

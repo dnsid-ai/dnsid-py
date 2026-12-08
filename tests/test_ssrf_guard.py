@@ -241,7 +241,7 @@ class TestResolveChecked:
 class TestStatusFetchSsrf:
     def test_private_su_host_raises_clean_error(self):
         # Route a public-looking su host to a private IP; the guarded transport
-        # must fail closed with a non-transient TLS_ERROR, never connecting.
+        # must fail closed with a non-transient FETCH_POLICY_DENIED, never connecting.
         transport = make_ssrf_safe_transport(TransportConfig())
         with patch(
             "dnsid.safe_transport._resolve_addresses",
@@ -249,7 +249,7 @@ class TestStatusFetchSsrf:
         ):
             with pytest.raises(VerificationError) as exc:
                 fetch_agent_status("https://metadata.attacker.example/status", transport=transport)
-        assert exc.value.code == VerificationCode.TLS_ERROR
+        assert exc.value.code == VerificationCode.FETCH_POLICY_DENIED
         assert exc.value.transient is False
         assert "SSRF" in str(exc.value)
 
@@ -271,7 +271,7 @@ class TestStatusFetchSsrf:
         )
         with pytest.raises(VerificationError) as exc:
             fetch_agent_status("https://127.0.0.1/status", transport=transport)
-        assert exc.value.code == VerificationCode.TLS_ERROR
+        assert exc.value.code == VerificationCode.FETCH_POLICY_DENIED
         assert "SSRF" in str(exc.value)
 
     def test_private_jwks_host_uses_same_guard(self):
@@ -286,7 +286,7 @@ class TestStatusFetchSsrf:
                     "metadata.attacker.example",
                     transport=transport,
                 )
-        assert exc.value.code == VerificationCode.TLS_ERROR
+        assert exc.value.code == VerificationCode.FETCH_POLICY_DENIED
         assert SSRF_BLOCK_MARKER in str(exc.value)
 
 

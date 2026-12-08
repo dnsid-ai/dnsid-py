@@ -321,7 +321,7 @@ def test_manager_refresh_enforces_current_peer(ec_pair, peer):
 
 @pytest.mark.parametrize("resource", ["jwks", "status", "log"])
 @pytest.mark.parametrize("revalidate", [False, True])
-def test_identity_resource_transports_revalidate(resource, revalidate):
+def test_identity_resource_transports_revalidate(resource, revalidate, ec_pair):
     from dnsid._https_client import fetch_agent_status, fetch_jwks
     from tests.test_c2sp_resource_fetcher import _mock_fetcher
 
@@ -330,7 +330,8 @@ def test_identity_resource_transports_revalidate(resource, revalidate):
     def handle(request):
         requests.append(request)
         return httpx.Response(200, json={
-            "keys": [], "state": "ACTIVE", "lastTransitionAt": "2026-01-01T00:00:00Z",
+            "keys": [ec_pair[1].to_dict()], "state": "ACTIVE",
+            "lastTransitionAt": "2026-01-01T00:00:00Z",
         })
 
     transport = httpx.MockTransport(handle)

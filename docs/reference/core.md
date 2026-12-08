@@ -313,16 +313,17 @@ published record's version against the configured publish profile.
 ### `rotate_operational_key`
 
 ```python
-IdentityManager.rotate_operational_key(registry_client: AbstractRegistryClient, *, idempotency_key: str, persist_rotation: KeyRotationPersistenceHook, set_application_signing_paused: ApplicationSigningPauseHook, target_key_provider: KeyProvider | None = None, previous_provider_reference: str = '', target_provider_reference: str = '', target_algorithm: str | None = None) -> KeyRotationResult
+IdentityManager.rotate_operational_key(registry_client: AbstractRegistryClient, *, operation_id: str = '', idempotency_key: str = '', persist_rotation: KeyRotationPersistenceHook, set_application_signing_paused: ApplicationSigningPauseHook, target_key_provider: KeyProvider | None = None, previous_provider_reference: str = '', target_provider_reference: str = '', target_algorithm: str | None = None) -> KeyRotationResult
 ```
 
 Rotate the managed operational key with mandatory recovery hooks.
 
 Complete signed entry bytes are persisted before submission, then new
 application signing is paused. Every submission and local activation
-transition is persisted. The exact bytes and idempotency key are
-reused by `resume_key_rotation` after a crash or indeterminate
-result. Signing resumes only after accepted submission, idempotent key
+transition is persisted. operation_id and exact bytes remain unchanged
+through `resume_key_rotation` after a crash or indeterminate result.
+v1 additionally retains its transport idempotency_key; v2 needs none.
+Signing resumes only after accepted submission, idempotent key
 activation/supersession, and durable activation state.
 
 **Arguments:**
@@ -332,7 +333,8 @@ activation/supersession, and durable activation state.
 - `previous_provider_reference` (`str`): Stable old-provider reference for cross-provider recovery. — default `''`
 - `target_provider_reference` (`str`): Stable target reference, saved before submission. — default `''`
 - `registry_client` (`AbstractRegistryClient`): Client implementing the registry rotation API.
-- `idempotency_key` (`str`): Caller-chosen key making preparation and submission retry-safe; reuse it for every retry of this rotation.
+- `operation_id` (`str`): Required durable local operation identifier on both APIs. It remains fixed through retries and recovery. — default `''`
+- `idempotency_key` (`str`): Required v1 transport key for preparation and submission. May equal operation_id. Optional and unused on v2. — default `''`
 - `persist_rotation` (`KeyRotationPersistenceHook`): Mandatory durable persistence hook. It receives an isolated copy of every recoverable state transition.
 - `set_application_signing_paused` (`ApplicationSigningPauseHook`): Mandatory hook that enforces the application-signing pause boundary.
 
@@ -342,7 +344,7 @@ activation/supersession, and durable activation state.
 
 **Raises:**
 
-- `ArgumentError`: If a mandatory hook, key, or idempotency key is invalid.
+- `ArgumentError`: If a hook, key, operation_id, or required v1 idempotency_key is missing or invalid.
 - `ValidationError`: If registry preparation is invalid.
 - `ManagedKeyRotationSubmissionError`: If pausing, submission, or submission persistence fails; carries the latest recovery state.
 - `ManagedKeyRotationActivationError`: If accepted local reconciliation, persistence, or pause release fails; carries recovery state.
@@ -357,8 +359,11 @@ Resume an exact persisted managed key rotation safely.
 
 Validates the persisted bytes, hash, identity, log, and key bindings
 before any network or key mutation. Pending state reuses the exact
-bytes and idempotency key. Accepted state verifies fresh publication
-evidence, then performs idempotent local reconciliation.
+bytes and operation_id, plus the transport idempotency_key on v1.
+v2 recovery does not require idempotency_key. A missing operation_id
+is rejected on either API, never inferred from a transport key.
+Accepted state verifies fresh publication evidence, then performs
+idempotent local reconciliation.
 Activated-but-paused state restores the signer before releasing the
 signing pause and persisting completion, without network calls.
 Activated state with signing resumed is terminal: resume restores the
@@ -413,13 +418,25 @@ not the SDK's decision. Callers can inspect
 ``result.requires_log_check()`` and call ``verify_log_evidence()``
 before such operations.
 
-Status availability: a transport-level failure fetching the su
-endpoint (DNS, connect, TLS handshake, 5xx) raises STATUS_UNAVAILABLE
-with ``transient=True`` — the identity's status is indeterminate, not
-failed. A reachable endpoint returning a non-ACTIVE state raises
-STATUS_NOT_ACTIVE. When the record carries ``fl=mtls``, the certificate
-from the current peer connection is checked on every invocation,
-including identity-cache hits.
+Network and interrupted body-read failures raise JWKS_UNAVAILABLE for
+key endpoints or STATUS_UNAVAILABLE for status, both transient. Certificate,
+non-HTTPS, and host-redirect failures raise permanent TLS_ERROR. Address
+policy, URL credentials/fragments, and redirect-count exhaustion raise
+permanent FETCH_POLICY_DENIED. Unexpected HTTP
+responses raise HTTP_ERROR with ``http_status``; only 408, 429, and
+500–599 are transient. Invalid HTTP 200 documents raise RECORD_INVALID.
+
+After record authentication, runtime JWKS HTTP_ERROR and any transient
+identity failure wait for status within the invocation budget. A validated
+non-ACTIVE state takes precedence over these replaceable failures.
+Otherwise the identity error is retained. Observed permanent identity
+failures other than runtime HTTP_ERROR take precedence over status.
+Caller cancellation and deadline exhaustion take precedence over both.
+Any validated inactive status invalidates cached ACTIVE evidence,
+including evidence held by older workers, regardless of the returned error.
+
+When the record carries ``fl=mtls``, the current peer certificate is
+checked on every invocation, including identity-cache hits.
 
 **Arguments:**
 

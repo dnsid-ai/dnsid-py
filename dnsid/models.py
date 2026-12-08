@@ -2126,8 +2126,10 @@ verification failures raise; the v2 adapter retains them as indeterminate causes
 class KeyRotationResult:
     """Durable recovery state for a managed operational-key rotation.
 
-    Entry bytes, their hash, key bindings, and the idempotency key are fixed
-    once first persisted. When *activated* is False, call
+    operation_id, entry bytes, their hash, and key bindings are fixed once
+    first persisted. operation_id is required on both APIs; a transport
+    idempotency_key is additionally required on v1, but optional on v2.
+    When *activated* is False, call
     ``IdentityManager.resume_key_rotation(registry_client, result)`` to retry
     the exact same bytes at the saved registry URL and API. v1 uses keyed
     replay; v2 reads registration state and, for advanced or replaced streams,
@@ -2155,6 +2157,7 @@ class KeyRotationResult:
     new_provider_reference: str = ""
     registry_url: str = ""
     registry_api: str = ""
+    operation_id: str = ""
 
 
 # ---------------------------------------------------------------------------

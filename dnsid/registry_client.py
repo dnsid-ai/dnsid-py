@@ -1449,12 +1449,14 @@ class RegistryClient(AbstractRegistryClient):
     # Managed key rotation (c2sp-tlog submission adapter)
     # ------------------------------------------------------------------
 
-    def prepare_issuance(self, domain: str, idempotency_key: str) -> PreparedRegistryEvent:
+    def prepare_issuance(self, domain: str, idempotency_key: str = "") -> PreparedRegistryEvent:
         """Fetch exact raw ISSUANCE bytes for operational countersigning.
 
         v1 uses ``GET /api/v1/agent/{domain}/tlog/issuance/prepare``;
         v2 uses ``GET /v2/agent/{domain}/prepare/issuance`` without an
-        idempotency header. Neither sends a body. The response is untrusted. Use
+        idempotency header. v1 requires a key of 1–200 UTF-8 bytes without
+        surrounding whitespace. On v2 the parameter is optional and any supplied
+        value is ignored without validation. Neither sends a body. The response is untrusted. Use
         ``dnsid.c2sp_tlog.parse_prepared_issuance`` with the expected identity
         and keys to validate them against the entry's signed ``lr`` before
         countersigning.
@@ -1462,7 +1464,7 @@ class RegistryClient(AbstractRegistryClient):
         return self._run_registry(self._prepare_issuance_steps(domain, idempotency_key))
 
     async def async_prepare_issuance(
-        self, domain: str, idempotency_key: str,
+        self, domain: str, idempotency_key: str = "",
     ) -> PreparedRegistryEvent:
         """Async variant of :meth:`prepare_issuance` with the same validation and errors."""
         return await self._async_run_registry(self._prepare_issuance_steps(domain, idempotency_key))
@@ -1471,8 +1473,8 @@ class RegistryClient(AbstractRegistryClient):
         self, domain: str, idempotency_key: str,
     ) -> Generator[_RegistryCall, Any, PreparedRegistryEvent]:
         self._require_auth("prepare_issuance")
-        _validate_tlog_idempotency_key(idempotency_key)
-
+        if self.api == "v1":
+            _validate_tlog_idempotency_key(idempotency_key)
 
         import httpx
 
@@ -1507,14 +1509,16 @@ class RegistryClient(AbstractRegistryClient):
         self,
         domain: str,
         request: KeyRotationPreparationRequest,
-        idempotency_key: str,
+        idempotency_key: str = "",
     ) -> PreparedRegistryEvent:
         """Request a registry-prepared KEY_ROTATION envelope.
 
         v1 uses ``POST /api/v1/agent/{domain}/tlog/key-rotation/prepare``;
         v2 uses ``POST /v2/agent/{domain}/prepare/key-rotation`` without an
-        idempotency header or reservation. Do not prepare a replacement while
-        earlier completed bytes remain unresolved.
+        idempotency header or reservation. On v2 the parameter is optional and
+        any supplied value is ignored without validation. v1 requires a key of
+        1–200 UTF-8 bytes without surrounding whitespace. Do not prepare a
+        replacement while earlier completed bytes remain unresolved.
 
         This operation requires owner/session/API-key credentials, not an
         agent bearer token. For v1, the idempotency key travels as transport metadata
@@ -1537,7 +1541,7 @@ class RegistryClient(AbstractRegistryClient):
         self,
         domain: str,
         request: KeyRotationPreparationRequest,
-        idempotency_key: str,
+        idempotency_key: str = "",
     ) -> PreparedRegistryEvent:
         """Async variant of :meth:`prepare_key_rotation` with the same validation and errors."""
         return await self._async_run_registry(
@@ -1555,7 +1559,8 @@ class RegistryClient(AbstractRegistryClient):
         from .exceptions import ArgumentError
         from .models import _PRIVATE_JWK_MEMBERS
 
-        _validate_tlog_idempotency_key(idempotency_key)
+        if self.api == "v1":
+            _validate_tlog_idempotency_key(idempotency_key)
         raw_jwk = dict(request.public_key._raw)
         private_members = _PRIVATE_JWK_MEMBERS & raw_jwk.keys()
         if private_members:
@@ -1601,7 +1606,7 @@ class RegistryClient(AbstractRegistryClient):
         self,
         domain: str,
         entry_bytes: bytes,
-        idempotency_key: str,
+        idempotency_key: str = "",
         *,
         search: SubmissionSearch | None = None,
     ) -> SubmissionResult:
@@ -1610,8 +1615,11 @@ class RegistryClient(AbstractRegistryClient):
         ``POST /api/v1/agent/{domain}/tlog/events``
 
         The bytes are sent unchanged as application/json. v1 retries use the
-        same bytes and idempotency key. v2 sends no idempotency header, reads the
-        registration first, and sends the bytes only when the server has not
+        same bytes and idempotency key (1–200 UTF-8 bytes, no surrounding
+        whitespace). On v2 the key is optional and any supplied value is ignored
+        without validation or transmission. Managed operations still retain a
+        durable operation identifier and exact signed bytes on both APIs.
+        v2 reads the registration first and sends the bytes only when the server has not
         taken them. When a later entry has passed the saved bytes, v2 needs a
         ``search`` of the saved stream's verified lifecycle history. Managed
         issuance and rotation build it from their configured log binding. Without
@@ -1628,7 +1636,7 @@ class RegistryClient(AbstractRegistryClient):
         self,
         domain: str,
         entry_bytes: bytes,
-        idempotency_key: str,
+        idempotency_key: str = "",
         *,
         search: SubmissionSearch | None = None,
     ) -> SubmissionResult:
@@ -1647,7 +1655,8 @@ class RegistryClient(AbstractRegistryClient):
 
         from .exceptions import ArgumentError
 
-        _validate_tlog_idempotency_key(idempotency_key)
+        if self.api == "v1":
+            _validate_tlog_idempotency_key(idempotency_key)
         if not entry_bytes:
             raise ArgumentError("submit_prepared_event requires non-empty entry bytes")
 
@@ -1932,12 +1941,16 @@ def _validate_tlog_idempotency_key(key: str) -> None:
     """Enforce the product's exact tlog Idempotency-Key constraints."""
     from .exceptions import ArgumentError
 
-    if (
-        not key
-        or key != key.strip()
-        or len(key.encode("utf-8")) > 200
-        or any(c < "\x20" or c == "\x7f" for c in key)
-    ):
+    try:
+        valid = (
+            isinstance(key, str) and bool(key)
+            and key == key.strip()
+            and len(key.encode("utf-8")) <= 200
+            and not any(c < "\x20" or c == "\x7f" for c in key)
+        )
+    except UnicodeEncodeError:
+        valid = False
+    if not valid:
         raise ArgumentError("idempotency_key must be 1 to 200 bytes without surrounding whitespace")
 
 

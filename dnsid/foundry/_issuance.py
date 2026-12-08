@@ -30,6 +30,7 @@ _FIELDS = {
     "entity_public_key": "entityPublicKey",
     "operational_public_key": "operationalPublicKey",
     "idempotency_key": "idempotencyKey",
+    "operation_id": "operationId",
     "entry_bytes": "entryBytes",
     "entry_hash": "entryHash",
     "prepared_entry_bytes": "preparedEntryBytes",
@@ -53,7 +54,7 @@ class IssuanceRegistry:
         """Report the wrapped registry's management target."""
         return self.registry.registry_config
 
-    def prepare_issuance(self, domain: str, idempotency_key: str) -> PreparedRegistryEvent:
+    def prepare_issuance(self, domain: str, idempotency_key: str = "") -> PreparedRegistryEvent:
         self.store.request_error = None
         try:
             return self.registry.prepare_issuance(domain, idempotency_key)
@@ -65,7 +66,7 @@ class IssuanceRegistry:
         self,
         domain: str,
         entry_bytes: bytes,
-        idempotency_key: str,
+        idempotency_key: str = "",
         *,
         search: SubmissionSearch | None = None,
     ) -> SubmissionResult:

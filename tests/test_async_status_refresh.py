@@ -132,7 +132,7 @@ async def test_cancelled_or_expired_waiter_leaves_refresh_for_sync_caller(warmed
 @pytest.mark.parametrize("document,expected,evicted", [
     ({"state": "REVOKED", "revocationReason": "keyCompromise"}, VerificationCode.STATUS_NOT_ACTIVE, True),
     ({"state": "unknown"}, VerificationCode.RECORD_INVALID, False),
-    (None, VerificationCode.STATUS_UNAVAILABLE, False),
+    (None, VerificationCode.HTTP_ERROR, False),
 ])
 async def test_refresh_failure_is_shared_and_later_calls_retry(warmed, document, expected, evicted):
     manager, _, domain, cert, _, _ = warmed
