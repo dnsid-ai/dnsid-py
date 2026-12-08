@@ -903,8 +903,10 @@ survive restarts. If `checkpoint_freshness_ms` is omitted,
 non-revocation checks fail closed. Custom resource fetchers must implement the
 bounded-fetch capability contract documented in the API reference. Lower-level
 policy parsing, custom source construction, registration, and checkpoint-store
-injection remain available
-for advanced deployments.
+injection remain available for advanced deployments. Direct `C2spTlogReader`
+construction leaves injected transport safety to the caller, including for
+`public` references. It still verifies checkpoint policy, inclusion, lifecycle
+signatures, and continuity; use the factories for enforced transport guarantees.
 
 The SDK supplies only in-memory checkpoint storage, matching the Go and TypeScript
 SDKs. Reuse the same registry/store to retain observed trust. Applications that
@@ -1174,6 +1176,7 @@ Runnable examples live in [examples/](https://github.com/dnsid-ai/dnsid-py/tree/
 
 | Example | Description | Prerequisites |
 |---|---|---|
+| [examples/registry-issuance/](examples/registry-issuance/) | Register through v1 or v2, countersign issuance, and verify log inclusion and both signatures | Local v1 registry or v2 server |
 | [examples/key-rotation/](examples/key-rotation/) | Authorized operational-key rotation with durable restart recovery | Local registry (Docker + DNSid CLI) |
 | [examples/aws-kms-first/](examples/aws-kms-first/) | Explicit first operational-key creation in AWS KMS; public-key handoff, not issuance | `aws` extra, ambient AWS credentials, supported region and create/public-key/sign permissions |
 | [examples/gcp-kms-first/](examples/gcp-kms-first/) | Explicit first operational-key version creation in Google Cloud KMS; public-key handoff, not issuance | `gcp` extra, ambient Google credentials, compatible existing CryptoKey parent and create/read/sign permissions |

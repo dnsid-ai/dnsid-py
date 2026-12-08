@@ -75,7 +75,6 @@ from .stream_source import (
     IndexedEntry,
     ScanStreamSource,
     StreamEvidence,
-    enforce_public_read_guarantees,
 )
 from .stream_verifier import (
     MigrationVerificationResult,
@@ -173,10 +172,10 @@ class C2spTlogReaderOptions:
     the highest trusted checkpoint per origin so a later verification cannot
     accept a forked or rolled-back tree; share one options instance across
     readers so the state accumulates.
-    For ``public`` scope, an injected source or transport must expose
-    ``security_guarantees()`` and demonstrate the complete public bounded-read
-    capability contract, including DNS-rebinding and redirect protections.
-    A scan transport must also implement ``fetch_bounded(url, maximum)``.
+    This is a low-level composition API: the caller owns the injected source
+    or transport's destination, TLS, redirect, deadline, and streaming-limit
+    safety. Use ``create_c2sp_tlog_verification_registry`` for the safe factory,
+    which requires bounded fetching and explicit security guarantees.
     Supplying independently trusted ``bundle_keys`` and the exact
     ``bundle_policy_document`` prefers bounded per-domain stream bundles;
     hash tiles establish checkpoint continuity, while the scanner remains
@@ -430,8 +429,6 @@ class C2spTlogReader(LogReader):
                     checkpoint_store=options.checkpoint_store,
                     require_bundle=options.require_stream_bundle,
                 )
-        if self.parsed.scope == "public":
-            enforce_public_read_guarantees(self._source, self.parsed)
         self._trusted_entity_key: JWK | None = None
         # One full verification shares a single policy-verified history across
         # bilateral binding, continuity, non-revocation, and key-age checks.
