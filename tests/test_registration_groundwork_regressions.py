@@ -102,7 +102,7 @@ def test_activated_recovery_rejects_stale_active_provider_before_unpausing():
     provider = RotationProvider()
     with _manager(provider) as manager:
         hooks, saved, pauses = _hooks()
-        result = manager.rotate_operational_key(FakeRotationRegistry(), operation_id="operation-1", idempotency_key="rotation", **hooks)
+        result = manager.rotate_operational_key(FakeRotationRegistry(), idempotency_key="rotation", **hooks)
         provider.active_kid = "ku-1"
         provider.pending = ["ku-2"]
         with pytest.raises(ManagedKeyRotationActivationError) as error:
@@ -148,7 +148,7 @@ def test_cross_provider_crash_restores_signer(tmp_path, previous_type, activatio
         manager._key_provider = previous
         with pytest.raises(Crash):
             manager.rotate_operational_key(
-                registry, operation_id="operation-1", idempotency_key="rotation", **(hooks | {"persist_rotation": persist}), **providers,
+                registry, idempotency_key="rotation", **(hooks | {"persist_rotation": persist}), **providers,
             )
         assert manager.key_provider is previous
     if previous_type == "file":
@@ -210,7 +210,7 @@ def test_local_to_aws_rotation_activates_only_after_verified_publication():
         registry.previous_kid = previous.signing_key().kid
         hooks, saved, pauses = _hooks()
         result = manager.rotate_operational_key(
-            registry, operation_id="operation-1", idempotency_key="rotation", **hooks,
+            registry, idempotency_key="rotation", **hooks,
             target_key_provider=target,
             previous_provider_reference="local-provider",
             target_provider_reference="aws-provider",

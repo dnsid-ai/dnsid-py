@@ -28,10 +28,8 @@ def main() -> None:
             demo.save_old_message(old_message)
             print("old key signs and verifies")
 
-            operation_id = str(uuid.uuid4())
             rotation = manager.rotate_operational_key(
-                registry, operation_id=operation_id,
-                idempotency_key=operation_id if registry.api == "v1" else "", **hooks,
+                registry, idempotency_key=str(uuid.uuid4()), **hooks
             )
 
         if not rotation.activated or rotation.application_signing_paused:

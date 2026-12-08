@@ -778,7 +778,7 @@ class AbstractRegistryClient(ABC):
         """Submit exact bytes; v2 uses search for verified saved-stream history.
 
         v1 requires a valid transport idempotency key. On v2 it is optional,
-        ignored without validation, and never sent. Managed operations on both
-        APIs require a separate durable operation_id and saved signed bytes;
-        v2 recovery does not require idempotency_key.
+        ignored without validation, and never sent. Managed operations retain
+        the existing idempotency_key and saved signed bytes on both APIs;
+        v2 uses the key only as the local recovery identifier.
         """

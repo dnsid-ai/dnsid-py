@@ -193,10 +193,7 @@ def validate_operation(document: dict[str, Any], key: OperationKey | None = None
             state = decode_issuance(
                 document["issuance"], document["domain"], registry_url=document["registryUrl"],
             )
-            if (
-                state.operation_id != issuance_key(expected_request)
-                or state.idempotency_key != issuance_key(expected_request)
-            ) or (
+            if state.idempotency_key != issuance_key(expected_request) or (
                 state.registry_url != document["registryUrl"]
                 or state.registry_api != "v1"
                 or state.governance_id != document["governanceId"]

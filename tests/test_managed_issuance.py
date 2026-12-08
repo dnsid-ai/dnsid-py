@@ -104,7 +104,7 @@ def setup():
 
 
 def begin(shared):
-    return begin_managed_issuance(**shared, governance_id=GI, operation_id="operation-1", idempotency_key="issuance-1")
+    return begin_managed_issuance(**shared, governance_id=GI, idempotency_key="issuance-1")
 
 
 def test_acceptance_requires_explicit_public_convergence(setup):

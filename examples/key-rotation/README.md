@@ -43,8 +43,8 @@ the rotation and recovery calls stay in the main file.
 1. The current local key signs a JWS that verifies against the published identity.
 2. The SDK generates a pending successor and signs one KEY_ROTATION with the old
    key's authorization and the new key's proof of possession.
-3. Before submission, operation_id and complete signed bytes are saved durably,
-   along with the transport idempotency_key on v1, then application signing is paused.
+3. Before submission, the complete signed bytes and idempotency key are saved
+   durably, then application signing is paused.
 4. The registry publishes **only the new key** before appending the event. During
    this interval, continuity verification fails closed.
 5. After acceptance, the SDK verifies fresh TXT/JWKS and log continuity for its
@@ -77,13 +77,9 @@ State is under `$DNSID_CONFIG_DIR/rotation-py/`:
 
 - `keys.json`: the durable active/pending key store, seeded once from the CLI's
   private JWK, never regenerated during recovery;
-- `rotation.json`: operation_id, exact signed bytes, hash, v1 idempotency_key, provider binding,
+- `rotation.json`: exact signed bytes, hash, idempotency key, provider binding,
   acceptance, and activation/pause state;
 - `old-message.json`: the pre-rotation signature used for the rejection check.
-
-The SDK requires operation_id on both APIs and retains it unchanged during
-recovery. v2 needs no idempotency_key. Old journals without operation_id need an
-explicit stable identifier before resume; a transport key does not replace it.
 
 Files are written with owner-only permissions and atomic replacement plus file
 and directory sync. Keep the directory private. **Do not delete or edit these

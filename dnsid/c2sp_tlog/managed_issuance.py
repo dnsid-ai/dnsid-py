@@ -37,10 +37,10 @@ from .prepared import (
 
 @dataclass(frozen=True)
 class ManagedIssuanceState:
-    """Recovery record bound to operation_id, registry, keys, and exact bytes.
+    """Recovery record bound to the registry URL/API and exact completed bytes.
 
-    operation_id is required on both APIs and remains fixed through recovery.
-    idempotency_key is separate transport metadata required only on v1.
+    The existing idempotency_key identifies the local operation on both APIs;
+    only v1 sends it as transport metadata.
     """
 
     domain: str
@@ -48,7 +48,7 @@ class ManagedIssuanceState:
     log_reference: str
     entity_public_key: JWK
     operational_public_key: JWK
-    idempotency_key: str = ""
+    idempotency_key: str
     prepared_entry_bytes: bytes = field(default=b"", repr=False)
     entry_bytes: bytes = field(default=b"", repr=False)
     entry_hash: str = ""
@@ -59,7 +59,6 @@ class ManagedIssuanceState:
     activation_blocked: bool = True
     registry_url: str = ""
     registry_api: str = ""
-    operation_id: str = ""
 
 
 class ManagedIssuanceStore(Protocol):
@@ -79,24 +78,19 @@ class ManagedIssuanceStore(Protocol):
 
 
 class ManagedIssuanceRegistry(Protocol):
-    """Registry preparation and exact-byte submission surface.
-
-    Low-level keys are required on v1 and optional/unused on v2. Managed
-    coordinators persist a separate operation_id on both APIs, with the exact
-    signed bytes and registry/stream/key bindings. v2 needs no idempotency_key.
-    """
+    """The existing registry preparation and exact-byte submission surface."""
 
     @property
     def registry_config(self) -> RegistryConfig:
         """Return the resolved management URL and API, including through wrappers."""
         ...
 
-    def prepare_issuance(self, domain: str, idempotency_key: str = "") -> PreparedRegistryEvent:
+    def prepare_issuance(self, domain: str, idempotency_key: str) -> PreparedRegistryEvent:
         """Return untrusted, partially signed bytes."""
         ...
 
     def submit_prepared_event(
-        self, domain: str, entry_bytes: bytes, idempotency_key: str = "",
+        self, domain: str, entry_bytes: bytes, idempotency_key: str,
         *, search: SubmissionSearch | None = None,
     ) -> SubmissionResult:
         """Submit exactly the persisted bytes."""
@@ -148,16 +142,14 @@ def issuance_rejected(error_code: str, status_code: int | None) -> bool:
 def begin_managed_issuance(
     *, domain: str, governance_id: str, log_reference: str, entity_public_key: JWK,
     key_provider: KeyProvider, registry_client: ManagedIssuanceRegistry,
-    operation_id: str = "", idempotency_key: str = "", store: ManagedIssuanceStore,
+    idempotency_key: str, store: ManagedIssuanceStore,
     set_activation_blocked: Callable[[bool], None],
     log_registry: LogRegistry | None = None,
 ) -> ManagedIssuanceState:
     """Persist intent, validate preparation, countersign, persist, and submit.
 
     The caller holds exclusive storage ownership across the entire invocation.
-    operation_id is required on both APIs, independently of idempotency_key.
-    v1 additionally requires a valid transport key; v2 does not.
-    An existing operation must be resumed, never prepared under a new identifier.
+    An existing operation must be resumed, never prepared under a new key.
     v2 requires log_registry to build a verified search of the saved stream.
     """
     _dependencies(store, registry_client, key_provider, set_activation_blocked)
@@ -172,7 +164,6 @@ def begin_managed_issuance(
         normalize_fqdn(domain, agent_fqdn=True), normalize_fqdn(governance_id),
         log_reference, entity_public_key, operational, idempotency_key,
         registry_url=target.registry_url, registry_api=target.api,
-        operation_id=operation_id,
     )
     _validate(state, entity_public_key, log_reference)
     existing = store.create_managed_issuance(copy.deepcopy(state))
@@ -283,10 +274,7 @@ def _validate(state: ManagedIssuanceState, entity: JWK, reference: str) -> None:
         state.registry_url != "" and not state.registry_url.strip()
     ) or (state.registry_api == "v2" and state.registry_url == ""):
         raise ArgumentError("saved registry URL or API is missing or invalid")
-    if not isinstance(state.operation_id, str) or not state.operation_id.strip():
-        raise ArgumentError("managed issuance requires operation_id")
-    if state.registry_api != "v2":
-        _validate_tlog_idempotency_key(state.idempotency_key)
+    _validate_tlog_idempotency_key(state.idempotency_key)
     if normalize_fqdn(state.domain, agent_fqdn=True) != state.domain or (
         normalize_fqdn(state.governance_id) != state.governance_id
     ):

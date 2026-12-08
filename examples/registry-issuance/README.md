@@ -78,9 +78,10 @@ issuance inclusion and both signatures verified: c2sp-tlog:...@...
 On v2, this example omits `idempotency_key` from preparation and submission.
 Those low-level methods, rotation preparation, and their async variants ignore
 any supplied key without validation or transmission. v1 requires a valid key.
-Managed issuance and rotation require a separate operation_id and persist exact
-signed bytes for recovery on both APIs. v1 also requires idempotency_key;
-v2 recovery does not.
+Managed issuance and rotation retain the existing idempotency_key and exact
+signed bytes for recovery on both APIs. v2 uses this key only as the local
+recovery identifier and never sends it. No additional operation-identifier field
+is required.
 
 V2 requires an explicit FQDN. It rejects v1 governance/root/zone/tier/environment
 selectors, metadata, and creation idempotency keys. Creation replay applies only

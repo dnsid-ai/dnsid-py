@@ -188,7 +188,7 @@ def test_cross_provider_rotation_and_restart_retire_local_signer(tmp_path):
         target_provider_reference="kms-store",
     )
     result = manager.rotate_operational_key(
-        registry, operation_id="operation-1", idempotency_key="rotation", **hooks, **providers
+        registry, idempotency_key="rotation", **hooks, **providers
     )
     assert result.previous_provider_reference == "local-store"
     assert previous.list_key_ids() and target.active_kid == "ku-1"
@@ -219,7 +219,7 @@ def test_rotation_requires_verified_current_publication_before_activation():
     hooks, saved, pauses = _hooks()
     registry = FakeRotationRegistry()
     with pytest.raises(ManagedKeyRotationActivationError) as error:
-        manager.rotate_operational_key(registry, operation_id="operation-1", idempotency_key="rotation", **hooks)
+        manager.rotate_operational_key(registry, idempotency_key="rotation", **hooks)
     assert error.value.rotation.submission.accepted
     assert not error.value.rotation.activated
     assert provider.active_kid == "ku-1" and pauses[-1] is True

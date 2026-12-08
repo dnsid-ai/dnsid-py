@@ -30,7 +30,6 @@ _FIELDS = {
     "entity_public_key": "entityPublicKey",
     "operational_public_key": "operationalPublicKey",
     "idempotency_key": "idempotencyKey",
-    "operation_id": "operationId",
     "entry_bytes": "entryBytes",
     "entry_hash": "entryHash",
     "prepared_entry_bytes": "preparedEntryBytes",

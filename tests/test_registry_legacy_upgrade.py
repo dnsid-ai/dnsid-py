@@ -2,8 +2,6 @@
 
 vectors/legacy-registry-records.json came from tests/_registry_legacy_export.py,
 run in an archive of that commit; its private keys are disposable test keys.
-These tests explicitly assign operation IDs before recovery; the SDK must not
-derive operation identity from a saved transport key.
 """
 
 import base64
@@ -50,7 +48,7 @@ def test_old_unresolved_issuance_uses_original_v1_client(records):
     raw = decode(records["issuance"])
     assert "registry_api" not in raw and "registry_url" not in raw
     raw["submission"] = SubmissionResult(**raw["submission"])
-    state = ManagedIssuanceState(**raw, operation_id="restored-issuance")
+    state = ManagedIssuanceState(**raw)
     provider = LocalKeyProvider(_KeyStore.from_dict(records["issuance_keys"]), None)
     store = IssuanceStore()
     store.state = state
@@ -72,7 +70,7 @@ def test_old_unresolved_rotation_activates_only_after_exact_acceptance(records):
     raw = decode(records["rotation"])
     assert "registry_api" not in raw and "registry_url" not in raw
     raw["submission"] = SubmissionResult(**raw["submission"])
-    state = KeyRotationResult(**raw, operation_id="restored-rotation")
+    state = KeyRotationResult(**raw)
     provider = RotationProvider()
     provider._keys = {
         kid: (load_der_private_key(base64.b64decode(value["private"]), None), JWK.from_dict(value["public"]))
@@ -103,14 +101,11 @@ def test_old_unresolved_rotation_activates_only_after_exact_acceptance(records):
 @pytest.mark.parametrize("phase", ["pending", "complete"])
 def test_old_foundry_documents_resume_without_recreation(records, tmp_path, phase):
     from dnsid.foundry import FileFoundryStore, create
-    from dnsid.foundry.store import issuance_key
     from tests.test_foundry import FoundryServer, saved
     from tests.test_foundry import setup as foundry_setup
 
     old = records[phase]
     operation = old["operation"]
-    # The importer must explicitly assign the now-required durable operation identity.
-    operation["issuance"]["operationId"] = issuance_key(operation["requestId"])
     assert "registryApi" not in operation and "registryUrl" not in operation["issuance"]
     _, _, arguments = foundry_setup.__wrapped__(tmp_path)
     provider = LocalKeyProvider(_KeyStore.from_dict(old["keys"]), None)

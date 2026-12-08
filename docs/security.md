@@ -58,8 +58,7 @@ Operator guidance:
    DNS/status cache windows before publishing the new `ku` key.
 3. Use `IdentityManager.rotate_operational_key()` for managed rotations when the
    registry/log integration is available. It pauses application signing before
-   submission, persists operation_id and exact signed bytes (plus the v1
-   transport idempotency_key),
+   submission, persists the existing idempotency key and exact signed bytes,
    activates only after accepted submission, and resumes signing after durable
    local state is written.
 4. For emergency key compromise, rotate immediately and revoke or retire the

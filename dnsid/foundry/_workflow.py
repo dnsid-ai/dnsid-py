@@ -513,7 +513,6 @@ class FoundryIdentity:
                     state = begin_managed_issuance(
                         **arguments,
                         governance_id=operation["governanceId"],
-                        operation_id=issuance_key(operation["requestId"]),
                         idempotency_key=issuance_key(operation["requestId"]),
                     )
                 else:
@@ -1039,7 +1038,6 @@ class _Foundry:
                 log_reference=reference,
                 entity_public_key=entity,
                 operational_public_key=initial,
-                operation_id=issuance_key(operation["requestId"]),
                 idempotency_key=issuance_key(operation["requestId"]),
                 registry_url=operation["registryUrl"],
                 registry_api=operation["registryApi"],

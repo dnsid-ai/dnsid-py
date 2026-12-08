@@ -171,12 +171,10 @@ reconcile queued or indeterminate submissions. Low-level `prepare_issuance`,
 `prepare_key_rotation`, and `submit_prepared_event` (and their async variants)
 accept omission of `idempotency_key` on v2. Any supplied key is ignored without
 validation or transmission. v1 still requires a valid key of 1–200 UTF-8 bytes
-without surrounding whitespace. Managed operations retain a stable durable
-`operation_id` and exact signed bytes on both APIs. Pass `operation_id` to
-`begin_managed_issuance` or `rotate_operational_key`; v1 also requires
-`idempotency_key`, which may use the same value. v2 recovery needs no transport
-key. Saved records without an operation ID must receive an explicit stable ID
-before recovery; the SDK does not derive one from an idempotency key.
+without surrounding whitespace. Managed operations retain the existing
+`idempotency_key` and exact signed bytes on both APIs. v2 uses this key only as
+the local recovery identifier and never sends it. Existing saved records need
+no additional operation-identifier field or migration.
 v2 never retries creation automatically. v2 requires a domain and accepts HTTP 201
 or HTTP 200 for an identical-request replay before ISSUANCE submission. Retain the
 same FQDN, public key JWK (including `kid`), display name, and capabilities URL.

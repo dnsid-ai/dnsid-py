@@ -25,7 +25,7 @@ def test_recovery_persists_before_submission_or_activation(phase):
     hooks = dict(persist_rotation=persist, set_application_signing_paused=lambda _: None)
     with _manager(provider) as manager:
         with pytest.raises(ManagedKeyRotationSubmissionError) as failure:
-            manager.rotate_operational_key(registry, operation_id="operation-1", idempotency_key="rotation-1", **hooks)
+            manager.rotate_operational_key(registry, idempotency_key="rotation-1", **hooks)
         rotation = failure.value.rotation
         submissions = len(registry.submit_calls)
         with pytest.raises((ManagedKeyRotationSubmissionError, ManagedKeyRotationActivationError)):
@@ -51,7 +51,7 @@ def test_activated_resume_needs_no_network(paused):
     pauses = []
     hooks = dict(persist_rotation=durable.append, set_application_signing_paused=pauses.append)
     with _manager(provider) as manager:
-        completed = manager.rotate_operational_key(registry, operation_id="operation-1", idempotency_key="rotation-1", **hooks)
+        completed = manager.rotate_operational_key(registry, idempotency_key="rotation-1", **hooks)
         manager._verify_publication_evidence.assert_called_once_with(completed.domain, refresh=True)
     durable.clear()
     pauses.clear()

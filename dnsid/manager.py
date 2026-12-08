@@ -748,8 +748,7 @@ class IdentityManager:
         self,
         registry_client: AbstractRegistryClient,
         *,
-        operation_id: str = "",
-        idempotency_key: str = "",
+        idempotency_key: str,
         persist_rotation: KeyRotationPersistenceHook,
         set_application_signing_paused: ApplicationSigningPauseHook,
         target_key_provider: KeyProvider | None = None,
@@ -761,10 +760,9 @@ class IdentityManager:
 
         Complete signed entry bytes are persisted before submission, then new
         application signing is paused. Every submission and local activation
-        transition is persisted. operation_id and exact bytes remain unchanged
-        through :meth:`resume_key_rotation` after a crash or indeterminate result.
-        v1 additionally retains its transport idempotency_key; v2 needs none.
-        Signing resumes only after accepted submission, idempotent key
+        transition is persisted. The exact bytes and idempotency key are
+        reused by :meth:`resume_key_rotation` after a crash or indeterminate
+        result. Signing resumes only after accepted submission, idempotent key
         activation/supersession, and durable activation state.
 
         Args:
@@ -775,10 +773,9 @@ class IdentityManager:
             previous_provider_reference: Stable old-provider reference for cross-provider recovery.
             target_provider_reference: Stable target reference, saved before submission.
             registry_client: Client implementing the registry rotation API.
-            operation_id: Required durable local operation identifier on both
-                APIs. It remains fixed through retries and recovery.
-            idempotency_key: Required v1 transport key for preparation and
-                submission. May equal operation_id. Optional and unused on v2.
+            idempotency_key: Caller-chosen stable recovery key on both APIs;
+                sent as transport metadata only on v1. Reuse it for every retry
+                of this rotation.
             persist_rotation: Mandatory durable persistence hook. It receives
                 an isolated copy of every recoverable state transition.
             set_application_signing_paused: Mandatory hook that enforces the
@@ -788,8 +785,7 @@ class IdentityManager:
             The latest durable recovery state.
 
         Raises:
-            ArgumentError: If a hook, key, operation_id, or required v1
-                idempotency_key is missing or invalid.
+            ArgumentError: If a mandatory hook, key, or idempotency key is invalid.
             ValidationError: If registry preparation is invalid.
             ManagedKeyRotationSubmissionError: If pausing, submission, or submission
                 persistence fails; carries the latest recovery state.
@@ -813,10 +809,7 @@ class IdentityManager:
         management = _registry_target(registry_client)
         search = _submission_search(registry_client, self._log_registry, lr, domain)
         self._validate_rotation_hooks(persist_rotation, set_application_signing_paused)
-        if not isinstance(operation_id, str) or not operation_id.strip():
-            raise ArgumentError("managed key rotation requires operation_id")
-        if management.api == "v1":
-            self._validate_rotation_idempotency_key(idempotency_key)
+        self._validate_rotation_idempotency_key(idempotency_key)
 
         key_provider = self._require_operational_key_provider("rotate_operational_key")
         previous_key = key_provider.signing_key()
@@ -892,7 +885,6 @@ class IdentityManager:
             previous_public_key=previous_key,
             entry_hash=hashlib.sha256(final_bytes).hexdigest(),
             idempotency_key=idempotency_key,
-            operation_id=operation_id,
             application_signing_paused=True,
             previous_provider_reference=previous_provider_reference,
             new_provider_reference=target_provider_reference,
@@ -946,11 +938,8 @@ class IdentityManager:
 
         Validates the persisted bytes, hash, identity, log, and key bindings
         before any network or key mutation. Pending state reuses the exact
-        bytes and operation_id, plus the transport idempotency_key on v1.
-        v2 recovery does not require idempotency_key. A missing operation_id
-        is rejected on either API, never inferred from a transport key.
-        Accepted state verifies fresh publication evidence, then performs
-        idempotent local reconciliation.
+        bytes and idempotency key. Accepted state verifies fresh publication
+        evidence, then performs idempotent local reconciliation.
         Activated-but-paused state restores the signer before releasing the
         signing pause and persisting completion, without network calls.
         Activated state with signing resumed is terminal: resume restores the
@@ -1343,10 +1332,7 @@ class IdentityManager:
             or not rotation.entry_hash
         ):
             raise ArgumentError("complete persisted key-rotation state is required")
-        if not isinstance(rotation.operation_id, str) or not rotation.operation_id.strip():
-            raise ArgumentError("managed key rotation requires operation_id")
-        if rotation.registry_api != "v2":
-            self._validate_rotation_idempotency_key(rotation.idempotency_key)
+        self._validate_rotation_idempotency_key(rotation.idempotency_key)
         if rotation.domain != self._local_identity.domain:
             raise ValidationError("persisted rotation belongs to a different domain")
         if rotation.log_reference != self._local_identity.log_ref:
