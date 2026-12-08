@@ -1,4 +1,11 @@
 
+## [0.39.0] - 2026-12-08
+
+### Features
+
+- feat: allow low-level log transports and add registry issuance example ([#158](https://github.com/dnsid-ai/dnsid-py/pull/158))
+
+
 ## [0.38.0] - 2026-12-07
 
 ### Bug Fixes
