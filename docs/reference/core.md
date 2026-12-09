@@ -332,7 +332,7 @@ activation/supersession, and durable activation state.
 - `previous_provider_reference` (`str`): Stable old-provider reference for cross-provider recovery. — default `''`
 - `target_provider_reference` (`str`): Stable target reference, saved before submission. — default `''`
 - `registry_client` (`AbstractRegistryClient`): Client implementing the registry rotation API.
-- `idempotency_key` (`str`): Caller-chosen key making preparation and submission retry-safe; reuse it for every retry of this rotation.
+- `idempotency_key` (`str`): Caller-chosen stable recovery key on both APIs; sent as transport metadata only on v1. Reuse it for every retry of this rotation.
 - `persist_rotation` (`KeyRotationPersistenceHook`): Mandatory durable persistence hook. It receives an isolated copy of every recoverable state transition.
 - `set_application_signing_paused` (`ApplicationSigningPauseHook`): Mandatory hook that enforces the application-signing pause boundary.
 
@@ -365,8 +365,15 @@ Activated state with signing resumed is terminal: resume restores the
 signer and returns it unchanged. Archive it; the next rotation starts
 with a new state. For
 cross-provider recovery, construct the manager with the reopened saved
-source provider and pass the reopened saved target provider. If the
-manager already uses the target, supply the reopened saved source as
+source provider and pass the reopened saved target provider. For v2,
+reconciliation reads registration state before retrying. The configured
+log_registry builds a verified-history search for the saved reference,
+including when its head has advanced or the name was replaced. Without
+exact-byte inclusion, signing stays paused.
+Saved registry bindings must match before any request. Records without
+an API binding are v1. A v1 record without a URL uses the supplied v1
+client's URL. A saved URL is never replaced by this fallback.
+If the manager already uses the target, supply the reopened saved source as
 ``previous_key_provider``. Newly created provider state is not recovery.
 
 ### `verify_domain`
@@ -406,13 +413,25 @@ not the SDK's decision. Callers can inspect
 ``result.requires_log_check()`` and call ``verify_log_evidence()``
 before such operations.
 
-Status availability: a transport-level failure fetching the su
-endpoint (DNS, connect, TLS handshake, 5xx) raises STATUS_UNAVAILABLE
-with ``transient=True`` — the identity's status is indeterminate, not
-failed. A reachable endpoint returning a non-ACTIVE state raises
-STATUS_NOT_ACTIVE. When the record carries ``fl=mtls``, the certificate
-from the current peer connection is checked on every invocation,
-including identity-cache hits.
+Network and interrupted body-read failures raise JWKS_UNAVAILABLE for
+key endpoints or STATUS_UNAVAILABLE for status, both transient. Certificate,
+non-HTTPS, and host-redirect failures raise permanent TLS_ERROR. Address
+policy, URL credentials/fragments, and redirect-count exhaustion raise
+permanent FETCH_POLICY_DENIED. Unexpected HTTP
+responses raise HTTP_ERROR with ``http_status``; only 408, 429, and
+500–599 are transient. Invalid HTTP 200 documents raise RECORD_INVALID.
+
+After record authentication, runtime JWKS HTTP_ERROR and any transient
+identity failure wait for status within the invocation budget. A validated
+non-ACTIVE state takes precedence over these replaceable failures.
+Otherwise the identity error is retained. Observed permanent identity
+failures other than runtime HTTP_ERROR take precedence over status.
+Caller cancellation and deadline exhaustion take precedence over both.
+Any validated inactive status invalidates cached ACTIVE evidence,
+including evidence held by older workers, regardless of the returned error.
+
+When the record carries ``fl=mtls``, the current peer certificate is
+checked on every invocation, including identity-cache hits.
 
 **Arguments:**
 

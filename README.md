@@ -140,8 +140,60 @@ async with registry_client_from_environment() as registry:
 Reuse the client on one event loop and finish requests before closing it.
 Use `await registry.aclose()` if you do not use `async with`.
 Cancellation cannot undo mutations already accepted by the server; reconcile
-the result and reuse the same request and idempotency key when retrying.
-Manager-level publication and rotation workflows still need a worker.
+the result before retrying. v1 retries use the same request and idempotency key;
+v2 recovery reads registration state first. Manager-level publication and rotation
+workflows, and historical submission confirmation, still need a worker.
+
+### Registry API selection
+
+`RegistryClient()` defaults to the Identity Digital v1 API (`/api/v1`).
+For the open DNSid Server's contract 0.3.0, select v2 and supply its base URL:
+
+```python
+from dnsid import AgentRegistrationInput, RegistryClient
+
+with RegistryClient("https://registry.example", api="v2", api_key=credential) as registry:
+    registration = registry.register_agent(AgentRegistrationInput(
+        domain="agent.example", name="My agent", public_key_jwk=key_provider.signing_key(),
+    ))
+    # Save registration.id, registry_url, registry_api, and publication_config.
+```
+
+Environment loading accepts `DNSID_REGISTRY_API=v2` with `DNSID_REGISTRY_URL`.
+v2 supports registry-managed registration, listing, issuance, rotation, revoke,
+retire, and cancel. Pass the saved `registration.id` to each lifecycle call, including
+`cancel_agent(domain, id)`. A v2 cancel deletes the registration; a retried
+cancel that answers 404 with `error="not_found"` is done. Foundry and product-only operations raise
+`UnsupportedRegistry` before requests or key provisioning.
+
+Use the managed issuance/rotation coordinators to retain completed bytes and
+reconcile queued or indeterminate submissions. Low-level `prepare_issuance`,
+`prepare_key_rotation`, and `submit_prepared_event` (and their async variants)
+accept omission of `idempotency_key` on v2. Any supplied key is ignored without
+validation or transmission. v1 still requires a valid key of 1–200 UTF-8 bytes
+without surrounding whitespace. Managed operations retain the existing
+`idempotency_key` and exact signed bytes on both APIs. v2 uses this key only as
+the local recovery identifier and never sends it. Existing saved records need
+no additional operation-identifier field or migration.
+v2 never retries creation automatically. v2 requires a domain and accepts HTTP 201
+or HTTP 200 for an identical-request replay before ISSUANCE submission. Retain the
+same FQDN, public key JWK (including `kid`), display name, and capabilities URL.
+After ISSUANCE submission, read status instead. Cancellation or name reuse can
+make another POST create a replacement; compare any known stream ID before
+accepting recovery. Without a known ID, replay cannot prove it recovered the original.
+
+`list_agents(ListAgentsOptions(limit=20, cursor=...))` returns `agents` and
+`next_cursor`; the types are exported from `dnsid`. Pass the cursor unchanged.
+v2 rows use stream IDs and omit environment and update time. v2 listing defaults
+to registrations that have not ended, and each page is a fresh query.
+
+For v2 issuance, supply `log_registry`; rotation uses
+`IdentityManagerDependencies.log_registry`. The SDK builds a `SubmissionSearch` of
+the saved stream for every submission and recovery call. Unresolved results keep
+signing paused; search failures remain available as `submission.cause`.
+See [COMPATIBILITY.md](COMPATIBILITY.md#registry-management-apis) for recovery
+rules and the real-server check. Existing v1 users should also read the
+[upgrade notes](COMPATIBILITY.md#upgrading-existing-v1-integrations).
 
 ## Documentation
 
@@ -858,8 +910,10 @@ survive restarts. If `checkpoint_freshness_ms` is omitted,
 non-revocation checks fail closed. Custom resource fetchers must implement the
 bounded-fetch capability contract documented in the API reference. Lower-level
 policy parsing, custom source construction, registration, and checkpoint-store
-injection remain available
-for advanced deployments.
+injection remain available for advanced deployments. Direct `C2spTlogReader`
+construction leaves injected transport safety to the caller, including for
+`public` references. It still verifies checkpoint policy, inclusion, lifecycle
+signatures, and continuity; use the factories for enforced transport guarantees.
 
 The SDK supplies only in-memory checkpoint storage, matching the Go and TypeScript
 SDKs. Reuse the same registry/store to retain observed trust. Applications that
@@ -957,13 +1011,16 @@ bytes with the active key and submit via
 [examples/a2a/startup.py](https://github.com/dnsid-ai/dnsid-py/blob/main/examples/a2a/startup.py) for the complete
 register → verify → challenge → publish sequence.
 
-Managed Live uses the separate `register_live_agent()` operation. Sign the exact
-bytes obtained by base64url-decoding its `challenge_message`, and send proof to
-its derived `domain`. A successful `reissue_live_proof()` response supersedes all
-older challenges: only the latest challenge and message may be signed or submitted.
+Managed Live uses the separate `register_live_agent()` operation. It returns the
+assigned `agent_id` and `domain`; continue from that identity to bilateral
+ISSUANCE. Live registration no longer needs a nonce/proof exchange, so do not sign
+`challenge_message`. The agent stays `PROVISIONING` until ISSUANCE is accepted.
+`submit_live_proof()` and `reissue_live_proof()` are deprecated, emit
+`DeprecationWarning`, and will be removed with the registry routes
+(Identity-Digital/dnsid#3638).
 
-Live status requires owner/session/API-key authentication because it can expose
-its proof challenge; only legacy status is public. Calling a hosted mutation without
+Live status requires owner/session/API-key authentication; only legacy status is
+public. Calling a hosted mutation without
 `api_key` raises `ArgumentError` before any request is sent. The credential never
 appears in `repr()`/`str()`, exceptions, or logs. See the
 [registry reference](https://github.com/dnsid-ai/dnsid-py/blob/main/docs/reference/registry.md) for the full method list and how to
@@ -1129,6 +1186,7 @@ Runnable examples live in [examples/](https://github.com/dnsid-ai/dnsid-py/tree/
 
 | Example | Description | Prerequisites |
 |---|---|---|
+| [examples/registry-issuance/](examples/registry-issuance/) | Register through v1 or v2, countersign issuance, and verify log inclusion and both signatures | Local v1 registry or v2 server |
 | [examples/key-rotation/](examples/key-rotation/) | Authorized operational-key rotation with durable restart recovery | Local registry (Docker + DNSid CLI) |
 | [examples/aws-kms-first/](examples/aws-kms-first/) | Explicit first operational-key creation in AWS KMS; public-key handoff, not issuance | `aws` extra, ambient AWS credentials, supported region and create/public-key/sign permissions |
 | [examples/gcp-kms-first/](examples/gcp-kms-first/) | Explicit first operational-key version creation in Google Cloud KMS; public-key handoff, not issuance | `gcp` extra, ambient Google credentials, compatible existing CryptoKey parent and create/read/sign permissions |

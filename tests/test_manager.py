@@ -25,6 +25,7 @@ from dnsid.models import (
     CanonicalRecordContentResponse,
     PublishedRecord,
     RegistryAgentStatus,
+    RegistryConfig,
 )
 from dnsid.registry_client import RegistryClient
 from tests._config import make_config
@@ -357,6 +358,7 @@ _BASE_CANONICAL = (
 
 def _make_registry(canonical: str, signing_kid: str = "ent1") -> RegistryClient:
     registry = MagicMock(spec=RegistryClient)
+    registry.registry_config = RegistryConfig("https://registry.example.com", "v1")
     registry.get_registration.return_value = AgentRegistration(
         domain="agent.example.com",
         publication_authority="client",

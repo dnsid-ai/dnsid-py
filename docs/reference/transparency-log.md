@@ -572,6 +572,17 @@ C2spTlogReader.async async_read_event(ref: LogRef) -> AnyLogEvent
 
 Verify an exact occurrence, its inclusion proof and lifecycle authority.
 
+### `confirm_submission`
+
+```python
+C2spTlogReader.confirm_submission(domain: str, data: bytes, *, entity_key: JWK | None = None) -> SubmissionResult | None
+```
+
+Find exact saved bytes in this stream's freshly verified lifecycle history.
+
+Uses the reader's configured entity anchor, checkpoint trust, continuity,
+and resource limits. Inclusion alone does not confirm live publication.
+
 ## `C2spTlogReaderOptions`
 
 ```python
@@ -598,10 +609,10 @@ standard registries configure it automatically. *checkpoint_store* records
 the highest trusted checkpoint per origin so a later verification cannot
 accept a forked or rolled-back tree; share one options instance across
 readers so the state accumulates.
-For ``public`` scope, an injected source or transport must expose
-``security_guarantees()`` and demonstrate the complete public bounded-read
-capability contract, including DNS-rebinding and redirect protections.
-A scan transport must also implement ``fetch_bounded(url, maximum)``.
+This is a low-level composition API: the caller owns the injected source
+or transport's destination, TLS, redirect, deadline, and streaming-limit
+safety. Use ``create_c2sp_tlog_verification_registry`` for the safe factory,
+which requires bounded fetching and explicit security guarantees.
 Supplying independently trusted ``bundle_keys`` and the exact
 ``bundle_policy_document`` prefers bounded per-domain stream bundles;
 hash tiles establish checkpoint continuity, while the scanner remains
@@ -986,6 +997,10 @@ from dnsid.c2sp_tlog import ManagedIssuanceRegistry
 
 The existing registry preparation and exact-byte submission surface.
 
+**Attributes:**
+
+- `registry_config` (`RegistryConfig`): Return the resolved management URL and API, including through wrappers.
+
 ### `prepare_issuance`
 
 ```python
@@ -997,7 +1012,7 @@ Return untrusted, partially signed bytes.
 ### `submit_prepared_event`
 
 ```python
-ManagedIssuanceRegistry.submit_prepared_event(domain: str, entry_bytes: bytes, idempotency_key: str) -> SubmissionResult
+ManagedIssuanceRegistry.submit_prepared_event(domain: str, entry_bytes: bytes, idempotency_key: str, *, search: SubmissionSearch | None = None) -> SubmissionResult
 ```
 
 Submit exactly the persisted bytes.
@@ -1008,7 +1023,10 @@ Submit exactly the persisted bytes.
 from dnsid.c2sp_tlog import ManagedIssuanceState
 ```
 
-Recovery record; completed bytes and the idempotency key never change.
+Recovery record bound to the registry URL/API and exact completed bytes.
+
+The existing idempotency_key identifies the local operation on both APIs;
+only v1 sends it as transport metadata.
 
 ## `ManagedIssuanceStore`
 
@@ -1361,13 +1379,14 @@ from dnsid.c2sp_tlog import begin_managed_issuance
 ```
 
 ```python
-begin_managed_issuance(*, domain: str, governance_id: str, log_reference: str, entity_public_key: JWK, key_provider: KeyProvider, registry_client: ManagedIssuanceRegistry, idempotency_key: str, store: ManagedIssuanceStore, set_activation_blocked: Callable[[bool], None]) -> ManagedIssuanceState
+begin_managed_issuance(*, domain: str, governance_id: str, log_reference: str, entity_public_key: JWK, key_provider: KeyProvider, registry_client: ManagedIssuanceRegistry, idempotency_key: str, store: ManagedIssuanceStore, set_activation_blocked: Callable[[bool], None], log_registry: LogRegistry | None = None) -> ManagedIssuanceState
 ```
 
 Persist intent, validate preparation, countersign, persist, and submit.
 
 The caller holds exclusive storage ownership across the entire invocation.
 An existing operation must be resumed, never prepared under a new key.
+v2 requires log_registry to build a verified search of the saved stream.
 
 ## `c2sp_envelope_to_event`
 
@@ -1938,13 +1957,18 @@ from dnsid.c2sp_tlog import resume_managed_issuance
 ```
 
 ```python
-resume_managed_issuance(*, domain: str, log_reference: str, entity_public_key: JWK, key_provider: KeyProvider, registry_client: ManagedIssuanceRegistry, store: ManagedIssuanceStore, set_activation_blocked: Callable[[bool], None]) -> ManagedIssuanceState
+resume_managed_issuance(*, domain: str, log_reference: str, entity_public_key: JWK, key_provider: KeyProvider, registry_client: ManagedIssuanceRegistry, store: ManagedIssuanceStore, set_activation_blocked: Callable[[bool], None], log_registry: LogRegistry | None = None) -> ManagedIssuanceState
 ```
 
 Resume authoritative state, without re-signing fixed bytes.
 
 Completed historical bytes can be recovered without the initial private key.
 The caller separately validates the current application signing binding.
+Resume rejects a different registry URL or API before any request. Missing
+API bindings mean v1; v1 records may inherit a missing URL from the supplied
+v1 client. v2 reads
+registration state before retrying. log_registry builds the verified search
+for the saved stream on every v2 submission. Unresolved bytes stay blocked.
 
 ## `sign_prepared_event`
 

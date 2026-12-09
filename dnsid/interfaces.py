@@ -21,7 +21,9 @@ from .models import (
     PreparedRegistryEvent,
     PublishedRecord,
     RegistryAgentStatus,
+    RegistryConfig,
     SubmissionResult,
+    SubmissionSearch,
     TLSCertificate,
     TXTRecord,
     VerifiedCutoffHistory,
@@ -604,7 +606,7 @@ class HTTPSFetcher(ABC):
     TransportConfig.private_address_hosts (empty by default, no built-in
     exemption), which may resolve to loopback or private-use addresses only.
     A blocked resolution raises a non-transient VerificationError with
-    TLS_ERROR.
+    FETCH_POLICY_DENIED.
     """
 
     @abstractmethod
@@ -632,13 +634,19 @@ class HTTPSFetcher(ABC):
         (used for status endpoint fetches).
 
         Raises:
-            VerificationError: With TLS_ERROR on certificate failures or
-                disallowed redirects; transient MUST be True for retryable
-                transport conditions (e.g. handshake timeouts) and False for
-                policy failures (e.g. a redirect to a non-HTTPS URL).  With
-                DNS_RESOLUTION and transient=True on network errors (DNS,
-                connect, request timeouts) — callers use the transient flag
-                to classify status-endpoint availability.
+            VerificationError: With permanent TLS_ERROR on certificate,
+                non-HTTPS, or host-redirect failures. Address-policy rejection,
+                URL credentials/fragments, and redirect-count exhaustion use
+                permanent FETCH_POLICY_DENIED. Unexpected HTTP responses use
+                HTTP_ERROR with http_status; only 408, 429, and 500–599 are
+                transient. Require HTTP 200 before parsing JSON, regardless of
+                the error response's body. Invalid JSON/documents and decoded
+                size violations use permanent RECORD_INVALID. Network failures
+                and interrupted body reads use transient JWKS_UNAVAILABLE for
+                keys or STATUS_UNAVAILABLE for status. Legacy DNS_RESOLUTION
+                transport errors are remapped at the manager's fetch boundary.
+                Preserve underlying failures as causes and honor the invocation
+                deadline/cancellation. Never infer agent_state from HTTP status.
         """
 
 
@@ -691,6 +699,13 @@ class AbstractRegistryClient(ABC):
     record and never contacts the registry operator API.
     """
 
+    @property
+    def registry_config(self) -> RegistryConfig:
+        """Return the resolved registry URL and API, including through wrappers."""
+        from .exceptions import ArgumentError
+
+        raise ArgumentError("injected registry clients must expose registry_config")
+
     @abstractmethod
     def get_registration(self, domain: str) -> AgentRegistration | None:
         """Return the operator workflow record, or ``None`` if unregistered."""
@@ -725,11 +740,13 @@ class AbstractRegistryClient(ABC):
         """
 
     @abstractmethod
-    def prepare_issuance(self, domain: str, idempotency_key: str) -> PreparedRegistryEvent:
+    def prepare_issuance(self, domain: str, idempotency_key: str = "") -> PreparedRegistryEvent:
         """Fetch exact untrusted accountable-entity-signed ISSUANCE bytes.
 
         GET ``{baseUrl}/api/v1/agent/{domain}/tlog/issuance/prepare`` with no
-        body and the supplied ``Idempotency-Key`` header. Validate the returned
+        body and the supplied ``Idempotency-Key`` header on v1. v1 requires
+        1–200 UTF-8 bytes without surrounding whitespace. On v2 the key is
+        optional, ignored without validation, and never sent. Validate returned
         bytes with ``dnsid.c2sp_tlog.parse_prepared_issuance`` against the
         expected identity and keys before countersigning.
         """
@@ -739,12 +756,14 @@ class AbstractRegistryClient(ABC):
         self,
         domain: str,
         request: KeyRotationPreparationRequest,
-        idempotency_key: str,
+        idempotency_key: str = "",
     ) -> PreparedRegistryEvent:
         """Return an untrusted registry-prepared KEY_ROTATION response.
 
-        The caller independently parses and verifies the exact returned bytes
-        against the identity's verified log reference before adding any signature.
+        v1 requires a valid transport idempotency key; v2 accepts omission
+        and ignores supplied keys without validation or transmission. The caller
+        verifies the exact returned bytes against the identity's verified log
+        reference before adding any signature.
         """
 
     @abstractmethod
@@ -752,6 +771,14 @@ class AbstractRegistryClient(ABC):
         self,
         domain: str,
         entry_bytes: bytes,
-        idempotency_key: str,
+        idempotency_key: str = "",
+        *,
+        search: SubmissionSearch | None = None,
     ) -> SubmissionResult:
-        """Submit exact prepared-event bytes under a durable idempotency key."""
+        """Submit exact bytes; v2 uses search for verified saved-stream history.
+
+        v1 requires a valid transport idempotency key. On v2 it is optional,
+        ignored without validation, and never sent. Managed operations retain
+        the existing idempotency_key and saved signed bytes on both APIs;
+        v2 uses the key only as the local recovery identifier.
+        """

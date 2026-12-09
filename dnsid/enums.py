@@ -57,6 +57,10 @@ class VerificationCode(Enum):
       parse/validation failure; permanent.
     * SIGNATURE_INVALID — no JWKS key could verify the sg tag; permanent.
     * TLS_ERROR — TLS certificate error or disallowed redirect; permanent.
+    * FETCH_POLICY_DENIED — address policy, URL credentials/fragments, or
+      redirect-count limit rejected the fetch; permanent.
+    * HTTP_ERROR — unexpected HTTP response; transient for 408, 429, or 500–599.
+    * JWKS_UNAVAILABLE — JWKS endpoint transport or body-read failure; transient.
     * KEY_AGE_EXCEEDED — signing key older than the ka tag permits; permanent.
     * STATUS_NOT_ACTIVE — su endpoint returned a non-ACTIVE state; permanent.
     * STATUS_UNAVAILABLE — su endpoint unreachable (transport failure);
@@ -83,6 +87,9 @@ class VerificationCode(Enum):
     RECORD_NOT_FOUND = auto()  # NXDOMAIN or NOERROR/NODATA. Non-transient, not a blacklist.
     DEADLINE_EXCEEDED = auto()  # Verification exceeded its budget. Transient.
     KEY_NOT_FOUND = auto()  # Application signature kid absent from signer JWKS. Permanent.
+    HTTP_ERROR = auto()  # Unexpected HTTP status; carries http_status.
+    JWKS_UNAVAILABLE = auto()  # JWKS transport or interrupted body read. Transient.
+    FETCH_POLICY_DENIED = auto()  # Destination, URL, or redirect-count policy. Permanent.
 
 
 class AgentState(StrEnum):
@@ -114,13 +121,14 @@ class RegistryRevocationReason(StrEnum):
     """Owner-authorized reason codes accepted by the registry revoke API.
 
     The registry publishes them as the protocol reasons cessationOfOperation,
-    keyCompromise and policyViolation. POLICY_VIOLATION permanently blocks
-    re-registration of the domain and needs an org admin.
+    keyCompromise, policyViolation and superseded. SUPERSEDED is supported by v2 only.
+    POLICY_VIOLATION permanently blocks re-registration of the domain and needs an org admin.
     """
 
     OWNER_REQUEST = "owner_request"
     KEY_COMPROMISE = "key_compromise"
     POLICY_VIOLATION = "policy_violation"
+    SUPERSEDED = "superseded"
 
 
 class EventType(StrEnum):

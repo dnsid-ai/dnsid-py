@@ -58,7 +58,7 @@ Operator guidance:
    DNS/status cache windows before publishing the new `ku` key.
 3. Use `IdentityManager.rotate_operational_key()` for managed rotations when the
    registry/log integration is available. It pauses application signing before
-   submission, persists the exact prepared entry bytes and idempotency key,
+   submission, persists the existing idempotency key and exact signed bytes,
    activates only after accepted submission, and resumes signing after durable
    local state is written.
 4. For emergency key compromise, rotate immediately and revoke or retire the
@@ -317,15 +317,37 @@ Common failure mapping:
 | Failure | Exception/code |
 |---|---|
 | DNS timeout, SERVFAIL, DoH transport failure | `VerificationError(DNS_RESOLUTION, transient=True)` |
-| NXDOMAIN, NoAnswer, missing or multiple TXT records | `VerificationError(RECORD_INVALID)` after record-count validation |
+| NXDOMAIN, NoAnswer, missing TXT record | `VerificationError(RECORD_NOT_FOUND, transient=False)` |
+| Multiple TXT records | `VerificationError(RECORD_INVALID)` |
 | DNSSEC validation failure or required validation unavailable | `VerificationError(DNSSEC_FAILED)` |
 | Malformed TXT record or invalid tag semantics | `VerificationError(RECORD_INVALID)`; direct parsing helpers may raise `ParseError` or `ValidationError` |
-| JWKS TLS/connect/fetch failure | `VerificationError(TLS_ERROR)` or `DNS_RESOLUTION`; transient flag depends on transport cause |
-| Status endpoint DNS/connect/TLS/5xx failure | `VerificationError(STATUS_UNAVAILABLE, transient=True)` from `verify_domain()` |
+| Certificate failure, non-HTTPS URL, or redirect forbidden by host policy | `VerificationError(TLS_ERROR, transient=False)` |
+| Address policy/SSRF rejection, URL credentials/fragments, or redirect-count exhaustion | `VerificationError(FETCH_POLICY_DENIED, transient=False)` |
+| JWKS DNS/connect/timeout or interrupted body read | `VerificationError(JWKS_UNAVAILABLE, transient=True)` |
+| Status DNS/connect/timeout or interrupted body read | `VerificationError(STATUS_UNAVAILABLE, transient=True)` |
+| JWKS/status HTTP 408, 429, or 500–599 | `VerificationError(HTTP_ERROR, transient=True)` with `http_status` |
+| Other unexpected HTTP status, including 404, 410, or non-200 2xx | `VerificationError(HTTP_ERROR, transient=False)` with `http_status` |
+| HTTP 200 with malformed JSON, an invalid document, or decoded size violation | `VerificationError(RECORD_INVALID, transient=False)` |
 | Status endpoint non-`ACTIVE`, including revoked/retired identities | `VerificationError(STATUS_NOT_ACTIVE)` with `agent_state` when known |
 | Invalid JWT/JWS claims, unknown `kid`, bad alg, or bad signature | `VerificationError(RECORD_INVALID)` or `VerificationError(SIGNATURE_INVALID)` |
 | Expired JWT | `VerificationError(RECORD_INVALID)` |
 | Registry transport or server failure | `VerificationError(LOG_ERROR)`, usually transient for 5xx/transport failures |
+
+Full verification and explicit refresh authenticate the record before following
+its status or log URLs. Runtime JWKS `HTTP_ERROR` and transient identity failures
+(including key timeouts and transient log failures) wait for status within the
+same invocation budget. A validated non-ACTIVE status overrides these replaceable
+errors; otherwise the identity error is retained. This rule does not apply to
+the record-signing JWKS fetch. Observed permanent identity errors other than
+runtime HTTP failures, including TLS, fetch-policy, key-age, and lifecycle integrity
+failures, take precedence over status failures. Caller cancellation and deadline
+exhaustion take precedence over branch results. A returned transient failure,
+including status HTTP 503, is INDETERMINATE, never verified-ACTIVE.
+
+Any validated non-ACTIVE status evicts cached ACTIVE evidence and prevents older
+workers from restoring it, even when another error is returned. HTTP status
+codes never establish `agent_state`. Neither branch can fail and produce a
+successful verified result.
 
 ### Operational limits
 

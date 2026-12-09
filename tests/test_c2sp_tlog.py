@@ -1832,101 +1832,44 @@ class TestSourceAbstraction(TestEndToEndReader):
                 ),
             )
 
-    def test_public_reader_rejects_source_without_security_guarantees(self):
-        from unittest.mock import MagicMock
-
-        reader, _ = self._build_log()
-        public_lr = "c2sp-tlog:public:https://log.example#instance_AAAAAAAAAAAAAAAAAAAAAA"
-        with pytest.raises(
-            C2spTlogVerificationError, match="must declare resource-fetch"
-        ):
-            C2spTlogReader(
-                public_lr,
-                C2spTlogReaderOptions(
-                    policy=reader._options.policy,
-                    source=MagicMock(spec=[]),
-                ),
-            )
-
     @pytest.mark.parametrize(
-        ("guarantees", "missing"),
+        "guarantees",
         [
-            (
-                C2spResourceFetchGuarantees(False, True, True, True, True),
-                "HTTPS-only",
-            ),
-            (
-                C2spResourceFetchGuarantees(True, False, True, True, True),
-                "redirect rejection",
-            ),
-            (
-                C2spResourceFetchGuarantees(True, True, False, True, True),
-                "validation of every resolved address",
-            ),
-            (
-                C2spResourceFetchGuarantees(True, True, True, False, True),
-                "connection to a validated address",
-            ),
-            (
-                C2spResourceFetchGuarantees(True, True, True, True, False),
-                "response bounding during reads",
-            ),
+            None,
+            C2spResourceFetchGuarantees(False, True, True, True, True),
+            C2spResourceFetchGuarantees(True, False, True, True, True),
+            C2spResourceFetchGuarantees(True, True, False, True, True),
+            C2spResourceFetchGuarantees(True, True, True, False, True),
+            C2spResourceFetchGuarantees(True, True, True, True, False),
+            C2spResourceFetchGuarantees(True, True, True, True, True),
         ],
     )
-    def test_public_reader_rejects_incomplete_security_guarantees(
-        self, guarantees, missing
-    ):
+    def test_low_level_public_reader_accepts_caller_owned_source(self, guarantees):
         from unittest.mock import MagicMock
 
         reader, _ = self._build_log()
         public_lr = "c2sp-tlog:public:https://log.example#instance_AAAAAAAAAAAAAAAAAAAAAA"
-        source = MagicMock()
-        source.security_guarantees.return_value = guarantees
-        with pytest.raises(C2spTlogVerificationError, match=missing):
-            C2spTlogReader(
-                public_lr,
-                C2spTlogReaderOptions(
-                    policy=reader._options.policy,
-                    source=source,
-                ),
-            )
-
-    def test_public_reader_accepts_explicit_conforming_source(self):
-        from unittest.mock import MagicMock
-
-        reader, _ = self._build_log()
-        public_lr = "c2sp-tlog:public:https://log.example#instance_AAAAAAAAAAAAAAAAAAAAAA"
-        source = MagicMock()
-        source.security_guarantees.return_value = C2spResourceFetchGuarantees(
-            True, True, True, True, True
-        )
+        source = MagicMock(spec=[] if guarantees is None else ["security_guarantees"])
+        if guarantees is not None:
+            source.security_guarantees.return_value = guarantees
         injected = C2spTlogReader(
             public_lr,
             C2spTlogReaderOptions(policy=reader._options.policy, source=source),
         )
         assert injected._source is source
 
-    def test_public_scan_transport_requires_bounded_fetch_capability(self):
+    def test_low_level_public_reader_accepts_callable_transport(self):
         reader, _ = self._build_log()
         public_lr = "c2sp-tlog:public:https://log.example#instance_AAAAAAAAAAAAAAAAAAAAAA"
 
-        class Transport:
-            def security_guarantees(self):
-                return C2spResourceFetchGuarantees(True, True, True, True, True)
+        def transport(url):
+            return b""
 
-            def __call__(self, url):
-                return b""
-
-        with pytest.raises(
-            C2spTlogVerificationError, match="must declare resource-fetch"
-        ):
-            C2spTlogReader(
-                public_lr,
-                C2spTlogReaderOptions(
-                    policy=reader._options.policy,
-                    transport=Transport(),
-                ),
-            )
+        injected = C2spTlogReader(
+            public_lr,
+            C2spTlogReaderOptions(policy=reader._options.policy, transport=transport),
+        )
+        assert injected._source._transport is transport
 
     def test_scan_source_passes_per_resource_bound_to_conforming_transport(self):
         from dnsid.c2sp_tlog import ScanStreamSource, parse_c2sp_tlog_lr

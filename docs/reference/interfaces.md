@@ -686,7 +686,7 @@ an exact or leading-dot suffix entry in
 TransportConfig.private_address_hosts (empty by default, no built-in
 exemption), which may resolve to loopback or private-use addresses only.
 A blocked resolution raises a non-transient VerificationError with
-TLS_ERROR.
+FETCH_POLICY_DENIED.
 
 ### `fetch_strict_json`
 
@@ -712,7 +712,7 @@ Without *allowed_host*, host-changing HTTPS redirects are permitted
 
 **Raises:**
 
-- `VerificationError`: With TLS_ERROR on certificate failures or disallowed redirects; transient MUST be True for retryable transport conditions (e.g. handshake timeouts) and False for policy failures (e.g. a redirect to a non-HTTPS URL). With DNS_RESOLUTION and transient=True on network errors (DNS, connect, request timeouts) — callers use the transient flag to classify status-endpoint availability.
+- `VerificationError`: With permanent TLS_ERROR on certificate, non-HTTPS, or host-redirect failures. Address-policy rejection, URL credentials/fragments, and redirect-count exhaustion use permanent FETCH_POLICY_DENIED. Unexpected HTTP responses use HTTP_ERROR with http_status; only 408, 429, and 500–599 are transient. Require HTTP 200 before parsing JSON, regardless of the error response's body. Invalid JSON/documents and decoded size violations use permanent RECORD_INVALID. Network failures and interrupted body reads use transient JWKS_UNAVAILABLE for keys or STATUS_UNAVAILABLE for status. Legacy DNS_RESOLUTION transport errors are remapped at the manager's fetch boundary. Preserve underlying failures as causes and honor the invocation deadline/cancellation. Never infer agent_state from HTTP status.
 
 ## `AbstractRegistryClient`
 
@@ -732,6 +732,10 @@ concrete implementation; inject a custom subclass via
 ``AbstractRegistryClient`` is NOT used by ``VerifyDomain`` — protocol
 verification always fetches the ``su`` endpoint asserted in the signed TXT
 record and never contacts the registry operator API.
+
+**Attributes:**
+
+- `registry_config` (`RegistryConfig`): Return the resolved registry URL and API, including through wrappers.
 
 ### `get_registration`
 
@@ -774,34 +778,43 @@ Draft 01 requires bare unpadded base64url signature bytes.
 ### `prepare_issuance`
 
 ```python
-AbstractRegistryClient.prepare_issuance(domain: str, idempotency_key: str) -> PreparedRegistryEvent
+AbstractRegistryClient.prepare_issuance(domain: str, idempotency_key: str = '') -> PreparedRegistryEvent
 ```
 
 Fetch exact untrusted accountable-entity-signed ISSUANCE bytes.
 
 GET ``{baseUrl}/api/v1/agent/{domain}/tlog/issuance/prepare`` with no
-body and the supplied ``Idempotency-Key`` header. Validate the returned
+body and the supplied ``Idempotency-Key`` header on v1. v1 requires
+1–200 UTF-8 bytes without surrounding whitespace. On v2 the key is
+optional, ignored without validation, and never sent. Validate returned
 bytes with ``dnsid.c2sp_tlog.parse_prepared_issuance`` against the
 expected identity and keys before countersigning.
 
 ### `prepare_key_rotation`
 
 ```python
-AbstractRegistryClient.prepare_key_rotation(domain: str, request: KeyRotationPreparationRequest, idempotency_key: str) -> PreparedRegistryEvent
+AbstractRegistryClient.prepare_key_rotation(domain: str, request: KeyRotationPreparationRequest, idempotency_key: str = '') -> PreparedRegistryEvent
 ```
 
 Return an untrusted registry-prepared KEY_ROTATION response.
 
-The caller independently parses and verifies the exact returned bytes
-against the identity's verified log reference before adding any signature.
+v1 requires a valid transport idempotency key; v2 accepts omission
+and ignores supplied keys without validation or transmission. The caller
+verifies the exact returned bytes against the identity's verified log
+reference before adding any signature.
 
 ### `submit_prepared_event`
 
 ```python
-AbstractRegistryClient.submit_prepared_event(domain: str, entry_bytes: bytes, idempotency_key: str) -> SubmissionResult
+AbstractRegistryClient.submit_prepared_event(domain: str, entry_bytes: bytes, idempotency_key: str = '', *, search: SubmissionSearch | None = None) -> SubmissionResult
 ```
 
-Submit exact prepared-event bytes under a durable idempotency key.
+Submit exact bytes; v2 uses search for verified saved-stream history.
+
+v1 requires a valid transport idempotency key. On v2 it is optional,
+ignored without validation, and never sent. Managed operations retain
+the existing idempotency_key and saved signed bytes on both APIs;
+v2 uses the key only as the local recovery identifier.
 
 ## `retry_transient`
 

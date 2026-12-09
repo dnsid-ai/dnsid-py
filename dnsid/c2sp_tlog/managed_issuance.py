@@ -16,7 +16,15 @@ from .._utils import normalize_fqdn
 from .._verification_budget import remaining_seconds
 from ..exceptions import ArgumentError, DNSidError, RegistryRequestError, VerificationError
 from ..interfaces import KeyProvider
-from ..models import JWK, JWKS, PreparedRegistryEvent, SubmissionResult
+from ..models import (
+    JWK,
+    JWKS,
+    PreparedRegistryEvent,
+    RegistryConfig,
+    SubmissionResult,
+    SubmissionSearch,
+)
+from ..registry import LogRegistry
 from .lr import parse_c2sp_tlog_lr
 from .prepared import (
     C2spSignerRole,
@@ -29,7 +37,11 @@ from .prepared import (
 
 @dataclass(frozen=True)
 class ManagedIssuanceState:
-    """Recovery record; completed bytes and the idempotency key never change."""
+    """Recovery record bound to the registry URL/API and exact completed bytes.
+
+    The existing idempotency_key identifies the local operation on both APIs;
+    only v1 sends it as transport metadata.
+    """
 
     domain: str
     governance_id: str
@@ -45,6 +57,8 @@ class ManagedIssuanceState:
     terminal_failure: bool = False
     complete: bool = False
     activation_blocked: bool = True
+    registry_url: str = ""
+    registry_api: str = ""
 
 
 class ManagedIssuanceStore(Protocol):
@@ -66,12 +80,18 @@ class ManagedIssuanceStore(Protocol):
 class ManagedIssuanceRegistry(Protocol):
     """The existing registry preparation and exact-byte submission surface."""
 
+    @property
+    def registry_config(self) -> RegistryConfig:
+        """Return the resolved management URL and API, including through wrappers."""
+        ...
+
     def prepare_issuance(self, domain: str, idempotency_key: str) -> PreparedRegistryEvent:
         """Return untrusted, partially signed bytes."""
         ...
 
     def submit_prepared_event(
-        self, domain: str, entry_bytes: bytes, idempotency_key: str
+        self, domain: str, entry_bytes: bytes, idempotency_key: str,
+        *, search: SubmissionSearch | None = None,
     ) -> SubmissionResult:
         """Submit exactly the persisted bytes."""
         ...
@@ -115,6 +135,7 @@ def issuance_rejected(error_code: str, status_code: int | None) -> bool:
         "IDEMPOTENCY_MISMATCH",
         "TLOG_PREPARATION_MISMATCH",
         "TLOG_INVALID_ENTRY",
+        "invalid_entry", "preparation_mismatch", "signature_invalid", "not_found",
     }
 
 
@@ -123,35 +144,50 @@ def begin_managed_issuance(
     key_provider: KeyProvider, registry_client: ManagedIssuanceRegistry,
     idempotency_key: str, store: ManagedIssuanceStore,
     set_activation_blocked: Callable[[bool], None],
+    log_registry: LogRegistry | None = None,
 ) -> ManagedIssuanceState:
     """Persist intent, validate preparation, countersign, persist, and submit.
 
     The caller holds exclusive storage ownership across the entire invocation.
     An existing operation must be resumed, never prepared under a new key.
+    v2 requires log_registry to build a verified search of the saved stream.
     """
     _dependencies(store, registry_client, key_provider, set_activation_blocked)
+    from ..registry_client import _registry_target, _submission_search
+
+    target = _registry_target(registry_client)
+    search = _submission_search(
+        registry_client, log_registry, log_reference, domain, entity_public_key,
+    )
     operational = key_provider.signing_key()
     state = ManagedIssuanceState(
         normalize_fqdn(domain, agent_fqdn=True), normalize_fqdn(governance_id),
         log_reference, entity_public_key, operational, idempotency_key,
+        registry_url=target.registry_url, registry_api=target.api,
     )
     _validate(state, entity_public_key, log_reference)
     existing = store.create_managed_issuance(copy.deepcopy(state))
     if existing is not None:
         raise ManagedIssuanceInProgressError(existing)
     set_activation_blocked(True)
-    return _prepare(state, key_provider, registry_client, store)
+    return _prepare(state, key_provider, registry_client, store, search=search)
 
 
 def resume_managed_issuance(
     *, domain: str, log_reference: str, entity_public_key: JWK,
     key_provider: KeyProvider, registry_client: ManagedIssuanceRegistry,
     store: ManagedIssuanceStore, set_activation_blocked: Callable[[bool], None],
+    log_registry: LogRegistry | None = None,
 ) -> ManagedIssuanceState:
     """Resume authoritative state, without re-signing fixed bytes.
 
     Completed historical bytes can be recovered without the initial private key.
     The caller separately validates the current application signing binding.
+    Resume rejects a different registry URL or API before any request. Missing
+    API bindings mean v1; v1 records may inherit a missing URL from the supplied
+    v1 client. v2 reads
+    registration state before retrying. log_registry builds the verified search
+    for the saved stream on every v2 submission. Unresolved bytes stay blocked.
     """
     _dependencies(store, registry_client, key_provider, set_activation_blocked)
     domain = normalize_fqdn(domain, agent_fqdn=True)
@@ -159,6 +195,13 @@ def resume_managed_issuance(
     if state is None or state.domain != domain:
         raise ArgumentError("no durable managed issuance exists for this domain")
     _validate(state, entity_public_key, log_reference)
+    from ..registry_client import _registry_target, _submission_search
+
+    target = _registry_target(registry_client, (state.registry_url, state.registry_api))
+    if (state.registry_url, state.registry_api) != (target.registry_url, target.api):
+        state = _persist(store, replace(
+            state, registry_url=target.registry_url, registry_api=target.api,
+        ))
     if state.complete:
         if state.activation_blocked:
             return complete_managed_issuance(domain, store, set_activation_blocked)
@@ -170,12 +213,15 @@ def resume_managed_issuance(
         raise ManagedIssuanceOperationError(
             "managed issuance was rejected", state, state="rejected",
         )
+    search = _submission_search(
+        registry_client, log_registry, state.log_reference, state.domain, state.entity_public_key,
+    )
     if state.entry_bytes:
-        return _submit(state, registry_client, store)
+        return _submit(state, registry_client, store, reconcile=True, search=search)
     key = key_provider.signing_key()
     if key.to_dict() != state.operational_public_key.to_dict():
         raise ArgumentError("managed issuance provider no longer matches the persisted key")
-    return _prepare(state, key_provider, registry_client, store)
+    return _prepare(state, key_provider, registry_client, store, search=search)
 
 
 def complete_managed_issuance(
@@ -224,6 +270,10 @@ def _validate(state: ManagedIssuanceState, entity: JWK, reference: str) -> None:
     from ..exceptions import ValidationError
     from ..registry_client import _validate_tlog_idempotency_key
 
+    if not isinstance(state.registry_url, str) or state.registry_api not in ("", "v1", "v2") or (
+        state.registry_url != "" and not state.registry_url.strip()
+    ) or (state.registry_api == "v2" and state.registry_url == ""):
+        raise ArgumentError("saved registry URL or API is missing or invalid")
     _validate_tlog_idempotency_key(state.idempotency_key)
     if normalize_fqdn(state.domain, agent_fqdn=True) != state.domain or (
         normalize_fqdn(state.governance_id) != state.governance_id
@@ -268,6 +318,7 @@ def _validate(state: ManagedIssuanceState, entity: JWK, reference: str) -> None:
 def _prepare(
     state: ManagedIssuanceState, provider: KeyProvider,
     registry: ManagedIssuanceRegistry, store: ManagedIssuanceStore,
+    *, search: SubmissionSearch | None = None,
 ) -> ManagedIssuanceState:
     try:
         remaining_seconds()
@@ -324,11 +375,12 @@ def _prepare(
         state, entry_bytes=completed, entry_hash=hashlib.sha256(completed).hexdigest(),
         last_error_code="", terminal_failure=False,
     ))
-    return _submit(state, registry, store)
+    return _submit(state, registry, store, search=search)
 
 
 def _submit(
     state: ManagedIssuanceState, registry: ManagedIssuanceRegistry, store: ManagedIssuanceStore,
+    *, reconcile: bool = False, search: SubmissionSearch | None = None,
 ) -> ManagedIssuanceState:
     # Persist uncertainty before the request can reach the registry.
     state = _persist(store, replace(state, submission=SubmissionResult(
@@ -336,8 +388,10 @@ def _submit(
     )))
     try:
         remaining_seconds()
+        # v1 injected clients retain their existing submission signature.
         result = registry.submit_prepared_event(
             state.domain, state.entry_bytes, state.idempotency_key,
+            **({"search": search} if search is not None else {}),
         )
         remaining_seconds()
     except Exception as cause:
@@ -345,7 +399,7 @@ def _submit(
             getattr(cause, "error_code", ""), getattr(cause, "status_code", None),
         )
         retry = retry and (
-            not isinstance(cause, VerificationError)
+            reconcile or not isinstance(cause, VerificationError)
             or isinstance(cause, RegistryRequestError)
             or cause.transient
         )

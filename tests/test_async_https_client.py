@@ -2,6 +2,7 @@
 
 import asyncio
 import gzip
+import json
 from unittest.mock import patch
 
 import httpx
@@ -29,10 +30,22 @@ async def _fetch(kind, url="https://agent.test/data", **kwargs):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("document", [
     {"state": "ACTIVE", "lastTransitionAt": "2026-10-14T00:00:00Z"},
-    {"protocolStatus": {"state": "REVOKED", "revocationReason": "keyCompromise"}},
+    {"protocolStatus": {"state": "REVOKED", "revocationReason": "keyCompromise",
+                        "lastTransitionAt": "2026-10-14T00:00:00Z"}},
     {}, [], {"state": False},
 ])
 async def test_status_parsing_matches_sync(document):
+    if not isinstance(document, dict) or not (document.get("state") or document.get("protocolStatus")):
+        with pytest.raises(VerificationError) as sync_error:
+            fetch_agent_status("https://agent.test/status", transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, json=document)
+            ))
+        with pytest.raises(VerificationError) as async_error:
+            await async_fetch_agent_status("https://agent.test/status", transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, json=document)
+            ))
+        assert sync_error.value.code == async_error.value.code == VerificationCode.RECORD_INVALID
+        return
     sync = fetch_agent_status("https://agent.test/status", transport=httpx.MockTransport(
         lambda request: httpx.Response(200, json=document)
     ))
@@ -55,7 +68,9 @@ async def test_redirect_rules_and_connection_cleanup(location):
         requests.append(request)
         if len(requests) == 1:
             return httpx.Response(302, headers={"location": location})
-        return httpx.Response(200, json={"state": "ACTIVE"})
+        return httpx.Response(200, json={
+            "state": "ACTIVE", "lastTransitionAt": "2026-10-14T00:00:00Z",
+        })
 
     transport = httpx.MockTransport(handle)
     with patch.object(transport, "aclose", wraps=transport.aclose) as close:
@@ -68,12 +83,15 @@ async def test_redirect_rules_and_connection_cleanup(location):
             # URL parsing permits literals; the real transport enforces their address policy.
             with pytest.raises(VerificationError) as error:
                 await async_fetch_agent_status("https://127.0.0.1/status")
-            assert error.value.code == VerificationCode.TLS_ERROR
+            assert error.value.code == VerificationCode.FETCH_POLICY_DENIED
             return
         else:
             with pytest.raises(VerificationError) as error:
                 await async_fetch_agent_status("https://agent.test/status", transport=transport)
-            assert error.value.code == VerificationCode.TLS_ERROR
+            assert error.value.code == (
+                VerificationCode.TLS_ERROR if location.startswith("http:")
+                else VerificationCode.FETCH_POLICY_DENIED
+            )
             assert len(requests) == 1
         close.assert_awaited_once()
 
@@ -88,7 +106,10 @@ async def test_invalid_initial_url_never_fetches(kind, url):
     transport = httpx.MockTransport(lambda request: pytest.fail("unexpected fetch"))
     with pytest.raises(VerificationError) as error:
         await _fetch(kind, url, transport=transport)
-    assert error.value.code == VerificationCode.TLS_ERROR
+    assert error.value.code == (
+        VerificationCode.FETCH_POLICY_DENIED if "@" in url or "#" in url
+        else VerificationCode.TLS_ERROR
+    )
 
 
 class _Chunks(httpx.AsyncByteStream):
@@ -110,8 +131,13 @@ class _Chunks(httpx.AsyncByteStream):
 @pytest.mark.parametrize("kind", ["status", "jwks"])
 @pytest.mark.parametrize("overflow", [False, True])
 @pytest.mark.parametrize("compressed", [False, True])
-async def test_limits_apply_to_decoded_bytes_and_close_responses(kind, overflow, compressed):
-    body = b'{"keys":[],"state":"ACTIVE"}'
+async def test_limits_apply_to_decoded_bytes_and_close_responses(
+    kind, overflow, compressed, ec_pair,
+):
+    body = json.dumps({
+        "keys": [ec_pair[1].to_dict()], "state": "ACTIVE",
+        "lastTransitionAt": "2026-10-14T00:00:00Z",
+    }).encode()
     limit = _MAX_JWKS_BODY_BYTES if kind == "jwks" else _MAX_STATUS_BODY_BYTES
     body += b" " * (limit - len(body))
     if compressed:
@@ -124,24 +150,22 @@ async def test_limits_apply_to_decoded_bytes_and_close_responses(kind, overflow,
     if overflow:
         with pytest.raises(VerificationError, match="too large") as error:
             await _fetch(kind, transport=transport)
-        assert error.value.code == (
-            VerificationCode.RECORD_INVALID if kind == "jwks" else VerificationCode.STATUS_NOT_ACTIVE
-        )
+        assert error.value.code == VerificationCode.RECORD_INVALID
         if not compressed:
             assert stream.yielded == 2
     else:
         result = await _fetch(kind, transport=transport)
-        assert result[0].keys == [] if kind == "jwks" else result.state == "ACTIVE"
+        assert result[0].keys == [ec_pair[1]] if kind == "jwks" else result.state == "ACTIVE"
     assert stream.closed
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status,body,code,transient", [
-    (201, b"{}", VerificationCode.STATUS_NOT_ACTIVE, False),
-    (204, b"", VerificationCode.STATUS_NOT_ACTIVE, False),
-    (206, b"{}", VerificationCode.STATUS_NOT_ACTIVE, False),
-    (503, b"{}", VerificationCode.STATUS_NOT_ACTIVE, True),
-    (200, b"invalid json", VerificationCode.STATUS_NOT_ACTIVE, False),
+    (201, b"{}", VerificationCode.HTTP_ERROR, False),
+    (204, b"", VerificationCode.HTTP_ERROR, False),
+    (206, b"{}", VerificationCode.HTTP_ERROR, False),
+    (503, b"{}", VerificationCode.HTTP_ERROR, True),
+    (200, b"invalid json", VerificationCode.RECORD_INVALID, False),
 ])
 async def test_response_error_taxonomy(status, body, code, transient):
     with pytest.raises(VerificationError) as error:
@@ -150,14 +174,15 @@ async def test_response_error_taxonomy(status, body, code, transient):
         ))
     assert error.value.code == code
     assert error.value.transient is transient
+    assert error.value.http_status == (status if status != 200 else None)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["status", "jwks"])
 @pytest.mark.parametrize("exception,code,transient", [
-    (httpx.ConnectError(SSRF_BLOCK_MARKER), VerificationCode.TLS_ERROR, False),
-    (httpx.ConnectError("connection refused"), VerificationCode.TLS_ERROR, True),
-    (httpx.ReadTimeout("timeout"), VerificationCode.DNS_RESOLUTION, True),
+    (httpx.ConnectError(SSRF_BLOCK_MARKER), VerificationCode.FETCH_POLICY_DENIED, False),
+    (httpx.ConnectError("connection refused"), None, True),
+    (httpx.ReadTimeout("timeout"), None, True),
 ])
 async def test_transport_error_taxonomy(kind, exception, code, transient):
     async def handle(request):
@@ -165,8 +190,12 @@ async def test_transport_error_taxonomy(kind, exception, code, transient):
 
     with pytest.raises(VerificationError) as error:
         await _fetch(kind, transport=httpx.MockTransport(handle))
-    assert error.value.code == code
+    assert error.value.code == (code or (
+        VerificationCode.JWKS_UNAVAILABLE if kind == "jwks" else VerificationCode.STATUS_UNAVAILABLE
+    ))
     assert error.value.transient is transient
+    assert error.value.http_status is None
+    assert error.value.__cause__ is exception
 
 
 @pytest.mark.asyncio

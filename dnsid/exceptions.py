@@ -28,6 +28,9 @@ class DNSidError(Exception):
     registration_request: dict[str, Any] | None = None
     registration_idempotency_key: str = ""
     registration_response: dict[str, Any] | None = None
+    registration_registry_url: str = ""
+    registration_registry_api: str = ""
+    registration_replaced: bool = False
 
 
 class ParseError(DNSidError):
@@ -47,6 +50,54 @@ class ValidationError(DNSidError):
 
 class ArgumentError(DNSidError):
     """Caller-supplied argument is invalid (wrong format, reserved field override, etc.)."""
+
+
+class FoundryError(DNSidError):
+    """A failure with the latest durable facts and explicit resume semantics."""
+
+    category = "workflow"
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        operation: dict[str, Any] | None = None,
+        resumable: bool = False,
+        cause: BaseException | None = None,
+    ) -> None:
+        """Retain non-secret routing facts, not credentials or private keys."""
+        super().__init__(message)
+        facts = operation or {}
+        self.phase = facts.get("phase", "")
+        self.identity_id = facts.get("identityId")
+        self.domain = facts.get("domain")
+        self.registry_status = facts.get("registryStatus")
+        self.resumable = resumable
+        self.status_code = getattr(cause, "status_code", None)
+        self.error_code = getattr(cause, "error_code", "")
+        self.__cause__ = cause
+
+
+class UnsupportedRegistry(FoundryError):
+    """Non-transient failure carrying the selected api and operation_name."""
+
+    category = "unsupported_registry"
+    transient = False
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        api: str = "",
+        operation_name: str = "",
+        operation: dict[str, Any] | None = None,
+        resumable: bool = False,
+        cause: BaseException | None = None,
+    ) -> None:
+        """Retain the unsupported operation and existing Foundry recovery facts."""
+        super().__init__(message, operation=operation, resumable=resumable, cause=cause)
+        self.api = api
+        self.operation_name = operation_name
 
 
 class NoActiveSigningKeyError(ArgumentError):
@@ -109,6 +160,7 @@ class VerificationError(DNSidError):
         *,
         transient: bool = False,
         agent_state: str | None = None,
+        http_status: int | None = None,
         category: str | None = None,
         cause: BaseException | None = None,
         verified_governance_id: str | None = None,
@@ -120,8 +172,10 @@ class VerificationError(DNSidError):
             code: Failure category from :class:`~dnsid.enums.VerificationCode`.
             message: Human-readable description of the failure.
             transient: True when retrying the operation may succeed.
-            agent_state: Agent lifecycle state reported by the status endpoint,
-                when known.
+            agent_state: Validated non-ACTIVE lifecycle state, only for
+                ``STATUS_NOT_ACTIVE``. Never inferred from an HTTP response code.
+            http_status: Required unexpected response status for ``HTTP_ERROR``;
+                absent for all other codes, including TLS, policy, and transport failures.
             category: Stable lifecycle failure-category string, when the
                 failure maps to one (see LifecycleErrorCategory).
             cause: Underlying exception to chain as ``__cause__``.
@@ -135,6 +189,7 @@ class VerificationError(DNSidError):
         self.message = message
         self.transient = transient
         self.agent_state = agent_state
+        self.http_status = http_status
         self.category = category
         self.verified_governance_id = verified_governance_id
         self.verified_entity_key_thumbprint = verified_entity_key_thumbprint
@@ -180,6 +235,9 @@ class RegistryRequestError(VerificationError):
     registry's short ``error`` code (``INVALID_TRANSITION``, ``NOT_FOUND`` …).
     The response body is never echoed into the message: an authenticated
     request's error body may repeat request metadata.
+    V2 lifecycle ``stream_moved`` errors set ``registration_replaced`` without
+    a status read. This means the saved stream is not current, not that
+    re-registration occurred. Use ``get_registration`` for the current registration.
     """
 
     def __init__(self, path: str, status_code: int, error_code: str = "") -> None:

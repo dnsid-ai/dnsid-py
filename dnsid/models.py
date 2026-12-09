@@ -8,7 +8,8 @@ from __future__ import annotations
 import copy
 import datetime
 import functools
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass, field, fields, replace
 from typing import TYPE_CHECKING, Any, ClassVar, TypeVar, cast
 
 from ._utils import (
@@ -217,11 +218,21 @@ class RegistryConfig:
     fetches the signed record.su endpoint.
 
     Attributes:
-        registry_url: Registry base URL. ``""`` (absent) lets the RegistryClient
-            constructor default to ``DEFAULT_REGISTRY_URL``.
+        registry_url: Base URL without an API prefix. Omission permits the
+            loopback default for v1; v2 requires an explicit URL.
+        api: Management API, ``v1`` (default) or ``v2`` (server contract 0.3.0).
+            Empty preserves absence during configuration merging.
     """
 
     registry_url: str = ""
+    api: str = ""
+
+    def __post_init__(self) -> None:
+        """Validate the API selector, preserving absence for configuration merging."""
+        from .exceptions import ArgumentError
+
+        if not isinstance(self.api, str) or self.api not in {"", "v1", "v2"}:
+            raise ArgumentError("registry api must be v1 or v2")
 
 
 # ---------------------------------------------------------------------------
@@ -1815,7 +1826,8 @@ class HttpRequest:
 class AgentRegistrationInput:
     """Unified registration selectors and optional legacy settings.
 
-    Use domain for an exact FQDN, root_domain for an assigned name under an
+    v2 requires domain and public_key_jwk and accepts no idempotency key.
+    On v1, use domain for an exact FQDN, root_domain for an assigned name under an
     active delegated zone, or governance_domain for GI-selected creation.
     domain and root_domain are mutually exclusive. Assigned names require a
     public key; public-key-only input selects the sandbox root. The registry
@@ -1824,7 +1836,7 @@ class AgentRegistrationInput:
     idempotency_key is retained for compatibility; prefer the method argument.
     """
 
-    # Empty for server-assigned managed identities.
+    # v1 permits an empty domain for server-assigned managed identities.
     domain: str = ""
     public_key_jwk: JWK | None = None
     environment: str = ""
@@ -1837,6 +1849,38 @@ class AgentRegistrationInput:
     governance_domain: str = ""
     root_domain: str = ""
     tier: str = ""
+
+
+@dataclass
+class ListAgentsOptions:
+    """Agent-list page size and opaque cursor; zero limit uses the server default."""
+
+    limit: int = 0
+    cursor: str = ""
+
+
+@dataclass
+class AgentListItem:
+    """Registration summary; v2 identifies rows by stream ID, not domain.
+
+    v2 does not supply environment or updated_at; these remain unset.
+    """
+
+    id: str
+    domain: str
+    status: str
+    domain_display: str = ""
+    created_at: datetime.datetime | None = None
+    environment: str = ""
+    updated_at: datetime.datetime | None = None
+
+
+@dataclass
+class AgentListResponse:
+    """Registration page; pass next_cursor unchanged as the next request's cursor."""
+
+    agents: list[AgentListItem] = field(default_factory=list)
+    next_cursor: str = ""
 
 
 @dataclass
@@ -1876,14 +1920,15 @@ class AgentRegistration:
     publication_config: PublicationConfig | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
     oidc_issuer_url: str = ""
-    # Immutable registry agent ID, needed by revoke_agent for safe retries.
+    # Immutable registration ID; v2 uses the lifecycle stream_id.
     # Last on purpose: the dataclass is public and positional callers exist.
     id: str = ""
+    registry_api: str = "v1"
 
 
 @dataclass
 class LiveChallengeTranscript:
-    """Validated transcript encoded by a managed Live proof challenge."""
+    """Validated transcript encoded by a deprecated managed Live proof challenge."""
 
     protocol: str
     org_id: str
@@ -1896,13 +1941,17 @@ class LiveChallengeTranscript:
 
 @dataclass
 class LiveProvisioningResponse:
-    """Proof challenge returned when managed Live provisioning starts."""
+    """Assigned identity returned when managed Live provisioning starts.
+
+    ``challenge``, ``challenge_message`` and ``challenge_transcript`` are deprecated
+    compatibility metadata. No registration proof is required.
+    """
 
     request_id: str
     agent_id: str
     status: str
-    challenge: str
-    challenge_message: str
+    challenge: str = ""
+    challenge_message: str = ""
     domain: str = ""
     challenge_transcript: LiveChallengeTranscript | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
@@ -1910,7 +1959,7 @@ class LiveProvisioningResponse:
 
 @dataclass
 class LiveProofRequest:
-    """Signed proof submitted after managed Live registration."""
+    """Deprecated signed proof for managed Live registration (no longer required)."""
 
     request_id: str
     challenge: str
@@ -1920,7 +1969,7 @@ class LiveProofRequest:
 
 @dataclass
 class LiveProofResponse:
-    """Durable handoff status returned after managed Live proof."""
+    """Deprecated handoff status returned after managed Live proof."""
 
     request_id: str
     agent_id: str
@@ -1930,7 +1979,7 @@ class LiveProofResponse:
 
 @dataclass
 class LiveProofReissueRequest:
-    """Request for a replacement managed Live proof challenge.
+    """Deprecated request for a replacement managed Live proof challenge.
 
     The original public key is local validation context and is not sent to the
     registry.
@@ -1942,7 +1991,7 @@ class LiveProofReissueRequest:
 
 @dataclass
 class LiveProofReissueResponse:
-    """Replacement challenge returned for an expired managed Live proof."""
+    """Deprecated replacement challenge returned for an expired managed Live proof."""
 
     request_id: str
     agent_id: str
@@ -2033,9 +2082,12 @@ _PRIVATE_JWK_MEMBERS: frozenset[str] = frozenset({"d", "p", "q", "dp", "dq", "qi
 class SubmissionResult:
     """Typed result of RegistryClient.submit_prepared_event.
 
-    *state* is one of "pending", "submitting", "accepted", or "rejected". A pending or
-    otherwise indeterminate submission is retried with the exact same entry
-    bytes and idempotency key; the entry is never regenerated.
+    *state* is pending, submitting, indeterminate, accepted, or rejected.
+    Retain exact bytes and the local idempotency key. v1 recovers by keyed
+    replay; v2 reads registration state before retrying and may require verified
+    history of the saved stream. Never regenerate an unresolved entry.
+    cause retains a search failure on an indeterminate result; it is diagnostic,
+    not durable recovery data.
     """
 
     state: str
@@ -2047,13 +2099,31 @@ class SubmissionResult:
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
     status_code: int | None = None
+    cause: Exception | None = field(default=None, repr=False, compare=False)
 
-    VALID_STATES = frozenset({"pending", "submitting", "accepted", "rejected"})
+    VALID_STATES = frozenset({"pending", "submitting", "indeterminate", "accepted", "rejected"})
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> SubmissionResult:
+        """Copy recovery facts without reconstructing the diagnostic exception."""
+        result = replace(self, **{
+            member.name: copy.deepcopy(getattr(self, member.name), memo)
+            for member in fields(self) if member.name != "cause"
+        })
+        memo[id(self)] = result
+        return result
 
     @property
     def accepted(self) -> bool:
         """Return True when the registry reported the appended entry as accepted."""
         return self.state == "accepted"
+
+
+SubmissionSearch = Callable[[bytes], SubmissionResult | None]
+"""Search the saved stream's verified history for exact bytes.
+
+Return accepted hash/index/reference facts, or None if absent. Read and
+verification failures raise; the v2 adapter retains them as indeterminate causes.
+"""
 
 
 @dataclass
@@ -2063,8 +2133,12 @@ class KeyRotationResult:
     Entry bytes, their hash, key bindings, and the idempotency key are fixed
     once first persisted. When *activated* is False, call
     ``IdentityManager.resume_key_rotation(registry_client, result)`` to retry
-    the exact same bytes under the same idempotency key. Application signing
-    remains paused until accepted submission, local activation/supersession,
+    the exact same bytes at the saved registry URL and API. v1 uses keyed
+    replay; v2 reads registration state and, for advanced or replaced streams,
+    searches verified lifecycle history through the configured log binding.
+    Missing API bindings mean v1. A v1 record may inherit a missing registry URL
+    from the supplied v1 client. Saved URLs and APIs must still match.
+    Application signing remains paused until accepted submission, local activation/supersession,
     and durable state reconciliation all complete.
     """
 
@@ -2083,6 +2157,8 @@ class KeyRotationResult:
     application_signing_paused: bool = False
     previous_provider_reference: str = ""
     new_provider_reference: str = ""
+    registry_url: str = ""
+    registry_api: str = ""
 
 
 # ---------------------------------------------------------------------------

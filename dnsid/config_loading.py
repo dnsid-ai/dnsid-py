@@ -192,7 +192,9 @@ def load_environment(env: Mapping[str, str] | None = None) -> LoadedConfig:
             policy_document=Path(policy_file).read_bytes() if policy_file else None,
             policy_url=get("DNSID_LOG_POLICY_URL"),
         ),
-        registry=RegistryConfig(registry_url=get("DNSID_REGISTRY_URL") or ""),
+        registry=RegistryConfig(
+            registry_url=get("DNSID_REGISTRY_URL") or "", api=get("DNSID_REGISTRY_API") or "",
+        ),
         key_source=KeySource(
             cli_directory=get("DNSID_CONFIG_DIR"), key_store_path=get("DNSID_KEY_STORE")
         ),
@@ -239,9 +241,10 @@ def load_file(path: Path | str) -> LoadedConfig:
 
     if "registry" in root:
         registry = _object(root["registry"], f"{source}: registry")
-        _reject_unknown(registry, f"{source}: registry", ("registryUrl",))
+        _reject_unknown(registry, f"{source}: registry", ("registryUrl", "api"))
         loaded.registry = RegistryConfig(
-            registry_url=_typed(registry, "registryUrl", str, f"{source}: registry") or ""
+            registry_url=_typed(registry, "registryUrl", str, f"{source}: registry") or "",
+            api=_typed(registry, "api", str, f"{source}: registry") or "",
         )
     if "foundry" in root:
         raw = _object(root["foundry"], f"{source}: foundry")
@@ -757,17 +760,23 @@ def _overlay(overlay: DnsidConfig | None) -> LoadedConfig:
     return LoadedConfig(dnsid=overlay) if overlay is not None else LoadedConfig()
 
 
-def registry_client_from_environment(env: Mapping[str, str] | None = None) -> RegistryClient:
-    """:class:`~dnsid.RegistryClient` from ``DNSID_REGISTRY_URL`` and ``DNSID_API_KEY``.
+def registry_client_from_environment(
+    env: Mapping[str, str] | None = None, *,
+    base_url: str | None = None, api: str | None = None, api_key: str | None = None,
+) -> RegistryClient:
+    """Construct from registry URL/API and a separate API-key environment secret.
 
-    The constructor applies the local-registry default when the URL is absent.
+    Explicit base_url, api, and api_key override loaded values individually.
+    Omitted API defaults to v1; v2 requires an explicit URL. Loaders never probe.
     """
     from .registry_client import RegistryClient
 
     loaded = load_environment(env)
     source = os.environ if env is None else env
     return RegistryClient(
-        loaded.registry.registry_url or None, api_key=source.get("DNSID_API_KEY"),
+        base_url if base_url is not None else loaded.registry.registry_url or None,
+        api=api if api is not None else loaded.registry.api,
+        api_key=api_key if api_key is not None else source.get("DNSID_API_KEY"),
         transport_config=loaded.dnsid.transport,
     )
 

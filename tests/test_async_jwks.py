@@ -17,7 +17,7 @@ _URL = "https://agent.test/jwks"
 
 @pytest.mark.asyncio
 async def test_jwks_parsing_and_peer_certificate_match_sync(ec_pair, ed_pair):
-    document = {"keys": [ec_pair[1].to_dict(), ed_pair[1].to_dict()]}
+    document = {"keys": [ec_pair[1].to_dict(), {**ed_pair[1].to_dict(), "kid": "ed-key"}]}
     der, expiry = _self_signed_der("agent.test")
 
     def handle(request):
@@ -49,7 +49,9 @@ async def test_jwks_parsing_and_peer_certificate_match_sync(ec_pair, ed_pair):
     (True, "https://user:pass@agent.test/new", False),
     (True, "https://agent.test/new#fragment", False),
 ])
-async def test_redirect_boundaries_and_response_cleanup(domain_boundary, location, accepted):
+async def test_redirect_boundaries_and_response_cleanup(
+    domain_boundary, location, accepted, ec_pair,
+):
     requests = []
     redirect = _Chunks([b"ignored"])
 
@@ -57,7 +59,7 @@ async def test_redirect_boundaries_and_response_cleanup(domain_boundary, locatio
         requests.append(request)
         if len(requests) == 1:
             return httpx.Response(302, headers={"location": location}, stream=redirect)
-        return httpx.Response(200, json={"keys": []})
+        return httpx.Response(200, json={"keys": [ec_pair[1].to_dict()]})
 
     transport = httpx.MockTransport(handle)
     with patch.object(transport, "aclose", wraps=transport.aclose) as close:
@@ -65,14 +67,17 @@ async def test_redirect_boundaries_and_response_cleanup(domain_boundary, locatio
             result, _ = await async_fetch_jwks(
                 _URL, "agent.test", domain_boundary=domain_boundary, transport=transport,
             )
-            assert result.keys == []
+            assert result.keys == [ec_pair[1]]
             assert len(requests) == 2
         else:
             with pytest.raises(VerificationError) as error:
                 await async_fetch_jwks(
                     _URL, "agent.test", domain_boundary=domain_boundary, transport=transport,
                 )
-            assert error.value.code == VerificationCode.TLS_ERROR
+            assert error.value.code == (
+                VerificationCode.FETCH_POLICY_DENIED if "@" in location or "#" in location
+                else VerificationCode.TLS_ERROR
+            )
             assert len(requests) == 1
         close.assert_awaited_once()
     assert redirect.closed
@@ -81,10 +86,10 @@ async def test_redirect_boundaries_and_response_cleanup(domain_boundary, locatio
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status,body,code", [
-    (201, b"{}", VerificationCode.TLS_ERROR),
-    (204, b"", VerificationCode.TLS_ERROR),
-    (206, b"{}", VerificationCode.TLS_ERROR),
-    (503, b"{}", VerificationCode.TLS_ERROR),
+    (201, b"{}", VerificationCode.HTTP_ERROR),
+    (204, b"", VerificationCode.HTTP_ERROR),
+    (206, b"{}", VerificationCode.HTTP_ERROR),
+    (503, b"{}", VerificationCode.HTTP_ERROR),
     (200, b"invalid json", VerificationCode.RECORD_INVALID),
     (200, b"[]", VerificationCode.RECORD_INVALID),
     (200, b'{"keys":null}', VerificationCode.RECORD_INVALID),
@@ -99,12 +104,13 @@ async def test_response_error_taxonomy_matches_sync(status, body, code):
     with pytest.raises(VerificationError) as native:
         await async_fetch_jwks(_URL, "agent.test", transport=httpx.MockTransport(handle))
     assert native.value.code == sync.value.code == code
-    assert native.value.transient == sync.value.transient
+    assert native.value.transient == sync.value.transient == (status == 503)
+    assert native.value.http_status == sync.value.http_status == (status if status != 200 else None)
 
 
 @pytest.mark.asyncio
 async def test_default_transport_enforces_ssrf_policy():
     with pytest.raises(VerificationError) as error:
         await async_fetch_jwks("https://127.0.0.1/jwks", "127.0.0.1")
-    assert error.value.code == VerificationCode.TLS_ERROR
+    assert error.value.code == VerificationCode.FETCH_POLICY_DENIED
     assert error.value.transient is False

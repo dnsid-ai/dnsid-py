@@ -60,7 +60,7 @@ retry and what to surface to users or logs.
 ### `VerificationError` constructor
 
 ```python
-VerificationError(code: VerificationCode, message: str, *, transient: bool = False, agent_state: str | None = None, category: str | None = None, cause: BaseException | None = None, verified_governance_id: str | None = None, verified_entity_key_thumbprint: str | None = None) -> None
+VerificationError(code: VerificationCode, message: str, *, transient: bool = False, agent_state: str | None = None, http_status: int | None = None, category: str | None = None, cause: BaseException | None = None, verified_governance_id: str | None = None, verified_entity_key_thumbprint: str | None = None) -> None
 ```
 
 Initialize the error with a structured code and message.
@@ -70,7 +70,8 @@ Initialize the error with a structured code and message.
 - `code` (`VerificationCode`): Failure category from `VerificationCode`.
 - `message` (`str`): Human-readable description of the failure.
 - `transient` (`bool`): True when retrying the operation may succeed. — default `False`
-- `agent_state` (`str | None`): Agent lifecycle state reported by the status endpoint, when known. — default `None`
+- `agent_state` (`str | None`): Validated non-ACTIVE lifecycle state, only for ``STATUS_NOT_ACTIVE``. Never inferred from an HTTP response code. — default `None`
+- `http_status` (`int | None`): Required unexpected response status for ``HTTP_ERROR``; absent for all other codes, including TLS, policy, and transport failures. — default `None`
 - `category` (`str | None`): Stable lifecycle failure-category string, when the failure maps to one (see LifecycleErrorCategory). — default `None`
 - `cause` (`BaseException | None`): Underlying exception to chain as ``__cause__``. — default `None`
 - `verified_governance_id` (`str | None`): For ``COUNTERPARTY_NOT_ACCEPTED`` only, the observed verified governance ID. — default `None`
@@ -91,6 +92,9 @@ working, plus the two facts a caller can act on: the HTTP status and the
 registry's short ``error`` code (``INVALID_TRANSITION``, ``NOT_FOUND`` …).
 The response body is never echoed into the message: an authenticated
 request's error body may repeat request metadata.
+V2 lifecycle ``stream_moved`` errors set ``registration_replaced`` without
+a status read. This means the saved stream is not current, not that
+re-registration occurred. Use ``get_registration`` for the current registration.
 
 ### `RegistryRequestError` constructor
 
@@ -99,6 +103,24 @@ RegistryRequestError(path: str, status_code: int, error_code: str = '') -> None
 ```
 
 Build the error for *path* from the status and the registry's error code.
+
+## `UnsupportedRegistry`
+
+```python
+from dnsid import UnsupportedRegistry
+```
+
+*Bases:* `FoundryError`
+
+Non-transient failure carrying the selected api and operation_name.
+
+### `UnsupportedRegistry` constructor
+
+```python
+UnsupportedRegistry(message: str, *, api: str = '', operation_name: str = '', operation: dict[str, Any] | None = None, resumable: bool = False, cause: BaseException | None = None) -> None
+```
+
+Retain the unsupported operation and existing Foundry recovery facts.
 
 ## `LifecycleVerificationError`
 
@@ -262,6 +284,10 @@ Values:
   parse/validation failure; permanent.
 * SIGNATURE_INVALID — no JWKS key could verify the sg tag; permanent.
 * TLS_ERROR — TLS certificate error or disallowed redirect; permanent.
+* FETCH_POLICY_DENIED — address policy, URL credentials/fragments, or
+  redirect-count limit rejected the fetch; permanent.
+* HTTP_ERROR — unexpected HTTP response; transient for 408, 429, or 500–599.
+* JWKS_UNAVAILABLE — JWKS endpoint transport or body-read failure; transient.
 * KEY_AGE_EXCEEDED — signing key older than the ka tag permits; permanent.
 * STATUS_NOT_ACTIVE — su endpoint returned a non-ACTIVE state; permanent.
 * STATUS_UNAVAILABLE — su endpoint unreachable (transport failure);
@@ -289,6 +315,9 @@ Values:
 - `RECORD_NOT_FOUND` = `auto()`
 - `DEADLINE_EXCEEDED` = `auto()`
 - `KEY_NOT_FOUND` = `auto()`
+- `HTTP_ERROR` = `auto()`
+- `JWKS_UNAVAILABLE` = `auto()`
+- `FETCH_POLICY_DENIED` = `auto()`
 
 ## `AgentState`
 
@@ -335,14 +364,15 @@ from dnsid import RegistryRevocationReason
 Owner-authorized reason codes accepted by the registry revoke API.
 
 The registry publishes them as the protocol reasons cessationOfOperation,
-keyCompromise and policyViolation. POLICY_VIOLATION permanently blocks
-re-registration of the domain and needs an org admin.
+keyCompromise, policyViolation and superseded. SUPERSEDED is supported by v2 only.
+POLICY_VIOLATION permanently blocks re-registration of the domain and needs an org admin.
 
 **Members:**
 
 - `OWNER_REQUEST` = `'owner_request'`
 - `KEY_COMPROMISE` = `'key_compromise'`
 - `POLICY_VIOLATION` = `'policy_violation'`
+- `SUPERSEDED` = `'superseded'`
 
 ## `EventType`
 

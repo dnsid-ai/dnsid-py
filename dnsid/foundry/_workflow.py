@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, fields, replace
 from typing import Any
 
-from .._utils import b64url_decode_strict, b64url_encode, normalize_fqdn
+from .._utils import b64url_encode, normalize_fqdn
 from .._verification_budget import (
     BudgetExhausted,
     detached_budget,
@@ -56,15 +56,12 @@ from ..models import (
     IdentityConfig,
     IssuanceEvent,
     LiveAgentRegistrationInput,
-    LiveProofReissueRequest,
-    LiveProofRequest,
     PublicationConfig,
     SubmissionResult,
 )
 from ..registry import LogRegistry
 from ..registry_client import (
     RegistryClient,
-    _live_challenge_from_response,
     _live_public_jwk_dict,
     _validate_publication_config,
 )
@@ -153,6 +150,7 @@ def create(
                         schemaVersion=1,
                         phase="creation-pending",
                         registryUrl=key[0],
+                        registryApi="v1",
                         organizationId=org,
                         governanceId=gi,
                         name=name,
@@ -331,14 +329,16 @@ class FoundryIdentity:
                     selected = facade.signing_key(operation)
                     registration = facade.registration(operation)
                     facade.remember_registration(key, operation, registration)
-                    self._proof(operation, registration)
+                    if operation["phase"] == "proof-pending":
+                        # Saved before the nonce/proof exchange was retired; the
+                        # registry continues from the assigned identity without it.
+                        operation["phase"] = "identity-known"
+                        facade.save(key, operation)
                     delay = 1.0
-                    while registration.registry_status not in {"VERIFIED", "READY"}:
+                    while not _publishable(registration):
                         delay = _sleep(delay)
                         registration = facade.registration(operation)
                         facade.remember_registration(key, operation, registration)
-                    # A used proof can settle only after the registry advances.
-                    self._proof(operation, registration)
                     facade.publication(key, operation, registration)
                     # A new manager isolates readiness from application caches and acceptance.
                     with facade.manager(operation) as verifier:
@@ -412,84 +412,6 @@ class FoundryIdentity:
                 raise
             raise error from cause
 
-    def _proof(self, operation: dict[str, Any], registration: AgentRegistration) -> None:
-        proof = operation.get("proof")
-        if not proof:
-            return
-        facade = self._facade
-        if proof.get("submissionState") == "accepted" or (
-            registration.registry_status in {"VERIFIED", "READY"}
-        ):
-            if operation["phase"] == "proof-pending":
-                proof.setdefault("outcome", registration.registry_status)
-                operation["phase"] = "identity-known"
-                facade.save(self._key, operation)
-            return
-        initial = JWK.from_dict(operation["initialPublicKey"])
-        _, transcript = _live_challenge_from_response(
-            label="saved Foundry proof",
-            agent_id=operation["identityId"],
-            challenge=proof["challenge"],
-            challenge_message=proof["challengeMessage"],
-            expected_key_id=initial.thumbprint(),
-            expected_domain=self.domain,
-        )
-        if transcript.org_id != operation["organizationId"]:
-            raise FoundryStateError("saved proof organization mismatch")
-        if transcript.expires_at <= datetime.datetime.now(datetime.UTC):
-            try:
-                response = facade.registry.reissue_live_proof(
-                    self.domain,
-                    LiveProofReissueRequest(operation["requestId"], initial),
-                )
-            except RegistryRequestError as cause:
-                if cause.status_code == 409:
-                    return
-                raise
-            if response.request_id != operation["requestId"] or (
-                response.agent_id != operation["identityId"]
-                or response.challenge_transcript.org_id != operation["organizationId"]
-            ):
-                raise _BindingMismatch("replacement proof changed identity bindings")
-            proof.update(
-                challenge=response.challenge,
-                challengeMessage=response.challenge_message,
-                submissionState="prepared",
-            )
-            proof.pop("signature", None)
-            facade.save(self._key, operation)
-        message = b64url_decode_strict(proof["challengeMessage"])
-        if "signature" not in proof:
-            proof["signature"] = b64url_encode(
-                provider_call(
-                    facade.provider.sign_key,
-                    initial.kid,
-                    message,
-                )
-            )
-            facade.save(self._key, operation)
-        if not initial.verify(message, b64url_decode_strict(proof["signature"])):
-            raise FoundryStateError("saved proof signature does not match the frozen key")
-        proof["submissionState"] = "submitting"
-        facade.save(self._key, operation)
-        response_proof = facade.registry.submit_live_proof(
-            self.domain,
-            LiveProofRequest(
-                operation["requestId"],
-                proof["challenge"],
-                initial,
-                proof["signature"],
-            ),
-        )
-        if response_proof.request_id != operation["requestId"] or (
-            response_proof.agent_id != operation["identityId"]
-        ):
-            raise _BindingMismatch("proof receipt changed identity bindings")
-        proof.update(submissionState="accepted", outcome=response_proof.status)
-        operation["phase"] = "identity-known"
-        operation["registryStatus"] = response_proof.status
-        facade.save(self._key, operation)
-
     def _issuance(
         self,
         operation: dict[str, Any],
@@ -525,6 +447,7 @@ class FoundryIdentity:
             entity_public_key=entity,
             key_provider=WorkflowKeyProvider(facade.provider),
             registry_client=IssuanceRegistry(facade.registry, store),
+            log_registry=facade.deps.log_registry,
             store=store,
             set_activation_blocked=lambda blocked: None,
         )
@@ -662,13 +585,31 @@ class _Foundry:
 
     @property
     def registry_url(self) -> str:
-        return self.registry._base_url
+        return self.registry.registry_config.registry_url
 
     def configure(self) -> None:
         from ..manager import validate_dnsid_config
+        from ..registry_client import _registry_target
 
         if self.config.dnsid.identity is not None:
             raise ArgumentError("Foundry create does not accept ordinary identity selectors")
+        if self._registry is None:
+            if self.config.registry.api == "v2":
+                raise UnsupportedRegistry(
+                    "Foundry create requires the v1 management API",
+                    api="v2", operation_name="create",
+                )
+            self._registry = RegistryClient(
+                self.config.registry.registry_url or None, api=self.config.registry.api,
+                api_key=self._credential, transport_config=self.config.dnsid.transport,
+            )
+        target = _registry_target(self._registry)
+        if target.api != "v1":
+            raise UnsupportedRegistry(
+                "Foundry create requires the v1 management API",
+                api=target.api, operation_name="create",
+            )
+
         validate_dnsid_config(
             self.config.dnsid,
             resolver_injected=self.deps.dns_resolver is not None,
@@ -704,12 +645,6 @@ class _Foundry:
                 self.config.dnsid.transport,
             )
             self.deps.log_registry = self._owned_log_registry
-        if self._registry is None:
-            self._registry = RegistryClient(
-                self.config.registry.registry_url or None,
-                api_key=self._credential,
-                transport_config=self.config.dnsid.transport,
-            )
 
     def onboarding(self) -> tuple[str, str]:
         try:
@@ -717,23 +652,37 @@ class _Foundry:
         except RegistryRequestError as cause:
             if cause.status_code in {404, 405}:
                 raise UnsupportedRegistry(
-                    "registry has no supported onboarding endpoint", cause=cause
+                    "registry has no supported onboarding endpoint", cause=cause,
+                    api=self.registry.registry_config.api,
+                    operation_name="get_organization_onboarding",
                 )
             raise
         except ValidationError as cause:
-            raise UnsupportedRegistry("registry onboarding contract is incomplete", cause=cause)
+            raise UnsupportedRegistry(
+                "registry onboarding contract is incomplete", cause=cause,
+                api=self.registry.registry_config.api,
+                operation_name="get_organization_onboarding",
+            )
         if not isinstance(result, dict) or not (
             isinstance(result.get("org_id"), str)
             and result["org_id"].strip()
             and isinstance(result.get("ek"), dict)
             and "status" in result["ek"]
         ):
-            raise UnsupportedRegistry("registry onboarding contract is incomplete")
+            raise UnsupportedRegistry(
+                "registry onboarding contract is incomplete",
+                api=self.registry.registry_config.api,
+                operation_name="get_organization_onboarding",
+            )
         if "gi" in result and not (
             isinstance(result["gi"], dict)
             and all(member in result["gi"] for member in ("domain", "state", "gate_authorized"))
         ):
-            raise UnsupportedRegistry("registry onboarding contract is incomplete")
+            raise UnsupportedRegistry(
+                "registry onboarding contract is incomplete",
+                api=self.registry.registry_config.api,
+                operation_name="get_organization_onboarding",
+            )
         if "governance_domain" not in result or "gi" not in result:
             raise WorkflowOutcome("organization onboarding is not ready", resumable=True)
         org = result["org_id"]
@@ -741,7 +690,11 @@ class _Foundry:
             gi = normalize_fqdn(result["governance_domain"])
             proof_gi = normalize_fqdn(result["gi"]["domain"])
         except (TypeError, ValidationError) as cause:
-            raise UnsupportedRegistry("registry onboarding has invalid domain fields", cause=cause)
+            raise UnsupportedRegistry(
+                "registry onboarding has invalid domain fields", cause=cause,
+                api=self.registry.registry_config.api,
+                operation_name="get_organization_onboarding",
+            )
         if self.config.foundry.organization_id not in {None, org} or (
             self.config.foundry.governance_id is not None
             and normalize_fqdn(self.config.foundry.governance_id) != gi
@@ -758,6 +711,11 @@ class _Foundry:
 
     def bindings(self, operation: dict[str, Any], org: str, gi: str) -> None:
         validate_operation(operation, (self.registry_url, org, operation["name"]))
+        if operation["registryApi"] != self.registry.registry_config.api:
+            raise UnsupportedRegistry(
+                "saved Foundry registry API differs from the client",
+                api=self.registry.registry_config.api, operation_name="create",
+            )
         if operation["governanceId"] != normalize_fqdn(gi):
             raise _BindingMismatch("saved governance binding differs from onboarding")
         configured = self.config.foundry
@@ -1089,6 +1047,8 @@ class _Foundry:
                 entity_public_key=entity,
                 operational_public_key=initial,
                 idempotency_key=issuance_key(operation["requestId"]),
+                registry_url=operation["registryUrl"],
+                registry_api=operation["registryApi"],
                 entry_bytes=event.data,
                 entry_hash=hashlib.sha256(event.data).hexdigest(),
                 submission=SubmissionResult(
@@ -1141,6 +1101,15 @@ def _registry_outcome(operation: dict[str, Any]) -> None:
         raise TerminalIdentity("terminal identities cannot be replaced", operation=operation)
     if state in {"ERROR", "REJECTED", "CANCELLED"}:
         raise WorkflowOutcome("registry workflow requires customer action", operation=operation)
+
+
+def _publishable(registration: AgentRegistration) -> bool:
+    # Live agents stay PROVISIONING until ISSUANCE is accepted, so publication
+    # configuration, not VERIFIED, marks the point where issuance can begin.
+    status = registration.registry_status
+    return status in {"VERIFIED", "READY"} or (
+        status == "PROVISIONING" and registration.publication_config is not None
+    )
 
 
 def _sleep(delay: float) -> float:

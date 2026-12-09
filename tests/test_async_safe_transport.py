@@ -170,7 +170,7 @@ async def test_stream_recomputes_deadlines_and_preserves_tls_metadata():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("trusted,host", [(True, "agent.test"), (False, "agent.test"), (True, "other.test")])
 @pytest.mark.parametrize("kind", ["status", "jwks", "c2sp"])
-async def test_real_tls_preserves_hostname_and_custom_trust(tmp_path, trusted, host, kind):
+async def test_real_tls_preserves_hostname_and_custom_trust(tmp_path, trusted, host, kind, ec_pair):
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
@@ -204,7 +204,13 @@ async def test_real_tls_preserves_hostname_and_custom_trust(tmp_path, trusted, h
         try:
             headers = await reader.readuntil(b"\r\n\r\n")
             assert b"Host: agent.test:" in headers
-            body = b'{"state":"ACTIVE"}' if kind == "status" else b'{"keys":[]}'
+            import json
+
+            body = json.dumps({
+                "state": "ACTIVE", "lastTransitionAt": "2026-10-14T00:00:00Z",
+            } if kind == "status" else {
+                "keys": [ec_pair[1].to_dict()],
+            } if kind == "jwks" else {"keys": []}, separators=(",", ":")).encode()
             writer.write(
                 f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
                 + body
@@ -246,7 +252,7 @@ async def test_real_tls_preserves_hostname_and_custom_trust(tmp_path, trusted, h
                     assert result == b'{"keys":[]}'
                 else:
                     jwks, cert = result
-                    assert jwks.keys == []
+                    assert jwks.keys == [ec_pair[1]]
                     assert cert.der == certificate.public_bytes(serialization.Encoding.DER)
                     assert cert.san_dns_names == ["agent.test"]
                     assert cert.not_after == certificate.not_valid_after_utc

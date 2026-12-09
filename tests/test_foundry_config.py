@@ -14,6 +14,7 @@ from dnsid import (
     LogTrust,
     RegistryConfig,
     TransportConfig,
+    UnsupportedRegistry,
     construct_identity_manager,
     load_environment,
     load_file,
@@ -21,6 +22,7 @@ from dnsid import (
 )
 from dnsid.exceptions import ArgumentError
 from dnsid.foundry import KeyMissing, create
+from dnsid.foundry import UnsupportedRegistry as FoundryUnsupportedRegistry
 from tests.test_foundry import DOMAIN, GI, ORG, FoundryServer
 
 
@@ -79,6 +81,17 @@ def test_foundry_rejects_ordinary_identity_environment_before_registry_calls(var
         with pytest.raises(ArgumentError, match="ordinary identity selectors"):
             create("invalid-config", registry_client=registry)
     assert not registry.mock_calls
+
+
+@pytest.mark.parametrize("injected", [False, True])
+def test_foundry_rejects_v2_before_key_provisioning_or_requests(injected):
+    assert FoundryUnsupportedRegistry is UnsupportedRegistry
+    registry = Mock(registry_config=RegistryConfig("http://127.0.0.1:18080", "v2"))
+    config = LoadedConfig(registry=RegistryConfig("http://127.0.0.1:18080", "v2"))
+    with pytest.raises(UnsupportedRegistry):
+        create("name", config=config, registry_client=registry if injected else None)
+    registry.assert_not_called()
+    assert registry.method_calls == []
 
 
 def test_core_construction_ignores_foundry_expectations():
@@ -146,7 +159,8 @@ def test_one_argument_facade_loads_environment_and_separate_credential(tmp_path,
         with create("one-call") as identity:
             assert identity.domain == DOMAIN
         registry.assert_called_once_with(
-            server._base_url, api_key="secret-from-environment", transport_config=TransportConfig()
+            server._base_url, api="", api_key="secret-from-environment",
+            transport_config=TransportConfig()
         )
     documents = list((tmp_path / ".dnsid/foundry").glob("*.json"))
     assert len(documents) == 1 and "secret-from-environment" not in documents[0].read_text()
@@ -192,7 +206,7 @@ def test_missing_configured_key_fails_before_registry_calls(tmp_path, source):
     if source == "cli_directory":
         path.mkdir()
     config = LoadedConfig(key_source=KeySource(**{source: str(path)}))
-    registry = Mock()
+    registry = Mock(registry_config=RegistryConfig("https://registry.example", "v1"))
     with (
         pytest.warns(UserWarning, match="Local file keys"),
         pytest.raises(KeyMissing, match="create the key first") as caught,
