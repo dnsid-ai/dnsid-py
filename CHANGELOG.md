@@ -1,4 +1,12 @@
 
+## [0.40.0] - 2026-12-09
+
+### Features
+
+- feat: continue Foundry Live creation without the registration proof exchange (#151) ([#152](https://github.com/dnsid-ai/dnsid-py/pull/152))
+- feat(foundry): add id.rotate() for E7 operational key rotation ([#154](https://github.com/dnsid-ai/dnsid-py/pull/154))
+
+
 ## [0.39.1] - 2026-12-09
 
 ### Bug Fixes
