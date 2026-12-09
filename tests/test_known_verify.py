@@ -346,6 +346,15 @@ def test_constructor_validation_async_hook_rejection_and_config_snapshot() -> No
     with pytest.raises(ArgumentError, match="must not return an awaitable"):
         kv_sneaky.verify_domain("missing.example.com")
 
+    # Default omitted config and omitted mode MUST select GateMode.STRICT.
+    kv_default = create_known_verifier(stub)
+    assert kv_default.mode is GateMode.STRICT
+    with pytest.raises(UnregisteredError) as default_exc:
+        kv_default.verify_domain("default-strict.example.com")
+    assert default_exc.value.registration_url == REGISTRATION_URL
+    assert default_exc.value.reason is UnregisteredReason.RECORD_NOT_FOUND
+    assert default_exc.value.__cause__ is not None
+
     # Config snapshot prevents post-construction mutation.
     cfg = KnownVerifierConfig(mode=GateMode.STRICT)
     kv = create_known_verifier(stub, cfg)
