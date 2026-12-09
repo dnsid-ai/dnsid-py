@@ -75,6 +75,14 @@ issuance inclusion and both signatures verified: c2sp-tlog:...@...
 | Submission | Keyed `POST /agent/{fqdn}/tlog/events` | Unkeyed `POST /agent/{fqdn}/events`; SDK reads status first |
 | Completed status | `READY` | `ACTIVE` |
 
+On v2, this example omits `idempotency_key` from preparation and submission.
+Those low-level methods, rotation preparation, and their async variants ignore
+any supplied key without validation or transmission. v1 requires a valid key.
+Managed issuance and rotation retain the existing idempotency_key and exact
+signed bytes for recovery on both APIs. v2 uses this key only as the local
+recovery identifier and never sends it. No additional operation-identifier field
+is required.
+
 V2 requires an explicit FQDN. It rejects v1 governance/root/zone/tier/environment
 selectors, metadata, and creation idempotency keys. Creation replay applies only
 before issuance submission, with matching request fields and no pending entries.

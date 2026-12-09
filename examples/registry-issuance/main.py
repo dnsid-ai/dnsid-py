@@ -80,7 +80,9 @@ def run(args: argparse.Namespace) -> None:
         context = C2spVerificationContext(
             fqdn=domain, gi=publication.governance_id, entity_key=entity, operational_key=key,
         )
-        raw = registry.prepare_issuance(domain, issuance_key)
+        # V2 ignores transport keys; this low-level example omits them.
+        transport_key = {"idempotency_key": issuance_key} if args.api == "v1" else {}
+        raw = registry.prepare_issuance(domain, **transport_key)
         prepared = parse_prepared_issuance(raw.entry_bytes, context)
         if prepared.reference.lr != publication.log_ref:
             raise ValueError("prepared ISSUANCE names a different stream")
@@ -93,7 +95,7 @@ def run(args: argparse.Namespace) -> None:
         # Follow known queued results only; stop on an uncertain outcome.
         deadline = time.monotonic() + 120
         while True:
-            result = registry.submit_prepared_event(domain, entry, issuance_key)
+            result = registry.submit_prepared_event(domain, entry, **transport_key)
             if result.accepted:
                 break
             if result.state != "submitting":

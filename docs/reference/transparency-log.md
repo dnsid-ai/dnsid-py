@@ -1025,6 +1025,9 @@ from dnsid.c2sp_tlog import ManagedIssuanceState
 
 Recovery record bound to the registry URL/API and exact completed bytes.
 
+The existing idempotency_key identifies the local operation on both APIs;
+only v1 sends it as transport metadata.
+
 ## `ManagedIssuanceStore`
 
 ```python

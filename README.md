@@ -167,8 +167,15 @@ cancel that answers 404 with `error="not_found"` is done. Foundry and product-on
 `UnsupportedRegistry` before requests or key provisioning.
 
 Use the managed issuance/rotation coordinators to retain completed bytes and
-reconcile queued or indeterminate submissions. v2 sends no idempotency header
-and never retries creation automatically. v2 requires a domain and accepts HTTP 201
+reconcile queued or indeterminate submissions. Low-level `prepare_issuance`,
+`prepare_key_rotation`, and `submit_prepared_event` (and their async variants)
+accept omission of `idempotency_key` on v2. Any supplied key is ignored without
+validation or transmission. v1 still requires a valid key of 1–200 UTF-8 bytes
+without surrounding whitespace. Managed operations retain the existing
+`idempotency_key` and exact signed bytes on both APIs. v2 uses this key only as
+the local recovery identifier and never sends it. Existing saved records need
+no additional operation-identifier field or migration.
+v2 never retries creation automatically. v2 requires a domain and accepts HTTP 201
 or HTTP 200 for an identical-request replay before ISSUANCE submission. Retain the
 same FQDN, public key JWK (including `kid`), display name, and capabilities URL.
 After ISSUANCE submission, read status instead. Cancellation or name reuse can

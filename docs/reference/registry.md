@@ -641,14 +641,16 @@ Async variant of `publish_signature` with the same validation and errors.
 ### `prepare_issuance`
 
 ```python
-RegistryClient.prepare_issuance(domain: str, idempotency_key: str) -> PreparedRegistryEvent
+RegistryClient.prepare_issuance(domain: str, idempotency_key: str = '') -> PreparedRegistryEvent
 ```
 
 Fetch exact raw ISSUANCE bytes for operational countersigning.
 
 v1 uses ``GET /api/v1/agent/{domain}/tlog/issuance/prepare``;
 v2 uses ``GET /v2/agent/{domain}/prepare/issuance`` without an
-idempotency header. Neither sends a body. The response is untrusted. Use
+idempotency header. v1 requires a key of 1–200 UTF-8 bytes without
+surrounding whitespace. On v2 the parameter is optional and any supplied
+value is ignored without validation. Neither sends a body. The response is untrusted. Use
 ``dnsid.c2sp_tlog.parse_prepared_issuance`` with the expected identity
 and keys to validate them against the entry's signed ``lr`` before
 countersigning.
@@ -656,7 +658,7 @@ countersigning.
 ### `async_prepare_issuance`
 
 ```python
-RegistryClient.async async_prepare_issuance(domain: str, idempotency_key: str) -> PreparedRegistryEvent
+RegistryClient.async async_prepare_issuance(domain: str, idempotency_key: str = '') -> PreparedRegistryEvent
 ```
 
 Async variant of `prepare_issuance` with the same validation and errors.
@@ -664,15 +666,17 @@ Async variant of `prepare_issuance` with the same validation and errors.
 ### `prepare_key_rotation`
 
 ```python
-RegistryClient.prepare_key_rotation(domain: str, request: KeyRotationPreparationRequest, idempotency_key: str) -> PreparedRegistryEvent
+RegistryClient.prepare_key_rotation(domain: str, request: KeyRotationPreparationRequest, idempotency_key: str = '') -> PreparedRegistryEvent
 ```
 
 Request a registry-prepared KEY_ROTATION envelope.
 
 v1 uses ``POST /api/v1/agent/{domain}/tlog/key-rotation/prepare``;
 v2 uses ``POST /v2/agent/{domain}/prepare/key-rotation`` without an
-idempotency header or reservation. Do not prepare a replacement while
-earlier completed bytes remain unresolved.
+idempotency header or reservation. On v2 the parameter is optional and
+any supplied value is ignored without validation. v1 requires a key of
+1–200 UTF-8 bytes without surrounding whitespace. Do not prepare a
+replacement while earlier completed bytes remain unresolved.
 
 This operation requires owner/session/API-key credentials, not an
 agent bearer token. For v1, the idempotency key travels as transport metadata
@@ -690,7 +694,7 @@ context, and stream-chain fields before adding any signature.
 ### `async_prepare_key_rotation`
 
 ```python
-RegistryClient.async async_prepare_key_rotation(domain: str, request: KeyRotationPreparationRequest, idempotency_key: str) -> PreparedRegistryEvent
+RegistryClient.async async_prepare_key_rotation(domain: str, request: KeyRotationPreparationRequest, idempotency_key: str = '') -> PreparedRegistryEvent
 ```
 
 Async variant of `prepare_key_rotation` with the same validation and errors.
@@ -698,7 +702,7 @@ Async variant of `prepare_key_rotation` with the same validation and errors.
 ### `submit_prepared_event`
 
 ```python
-RegistryClient.submit_prepared_event(domain: str, entry_bytes: bytes, idempotency_key: str, *, search: SubmissionSearch | None = None) -> SubmissionResult
+RegistryClient.submit_prepared_event(domain: str, entry_bytes: bytes, idempotency_key: str = '', *, search: SubmissionSearch | None = None) -> SubmissionResult
 ```
 
 Submit exact complete canonical entry bytes for append.
@@ -706,8 +710,11 @@ Submit exact complete canonical entry bytes for append.
 ``POST /api/v1/agent/{domain}/tlog/events``
 
 The bytes are sent unchanged as application/json. v1 retries use the
-same bytes and idempotency key. v2 sends no idempotency header, reads the
-registration first, and sends the bytes only when the server has not
+same bytes and idempotency key (1–200 UTF-8 bytes, no surrounding
+whitespace). On v2 the key is optional and any supplied value is ignored
+without validation or transmission. Managed operations still retain a
+durable operation identifier and exact signed bytes on both APIs.
+v2 reads the registration first and sends the bytes only when the server has not
 taken them. When a later entry has passed the saved bytes, v2 needs a
 ``search`` of the saved stream's verified lifecycle history. Managed
 issuance and rotation build it from their configured log binding. Without
@@ -719,7 +726,7 @@ No write is retried automatically.
 ### `async_submit_prepared_event`
 
 ```python
-RegistryClient.async async_submit_prepared_event(domain: str, entry_bytes: bytes, idempotency_key: str, *, search: SubmissionSearch | None = None) -> SubmissionResult
+RegistryClient.async async_submit_prepared_event(domain: str, entry_bytes: bytes, idempotency_key: str = '', *, search: SubmissionSearch | None = None) -> SubmissionResult
 ```
 
 Async variant of `submit_prepared_event` with the same validation and errors.

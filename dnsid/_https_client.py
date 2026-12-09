@@ -67,7 +67,7 @@ def fetch_jwks(
                     follow_redirects=False,
                     timeout=remaining_seconds(10.0),
                 ) as response:
-                    if response.is_redirect:
+                    if response.is_redirect and response.headers.get("location"):
                         location = urljoin(url, response.headers.get("location", ""))
                         _assert_same_host_https_redirect(location, allowed_host, domain_boundary)
                         url = location
@@ -75,10 +75,7 @@ def fetch_jwks(
 
                     tls_cert = _extract_tls_cert(response)
                     if response.status_code != 200:
-                        raise VerificationError(
-                            VerificationCode.TLS_ERROR,
-                            f"JWKS fetch returned HTTP {response.status_code} for {url!r}",
-                        )
+                        raise _http_error(url, response.status_code)
 
                     body = _read_limited(
                         response,
@@ -97,7 +94,7 @@ def fetch_jwks(
             client.close()
 
     raise VerificationError(
-        VerificationCode.TLS_ERROR,
+        VerificationCode.FETCH_POLICY_DENIED,
         f"Too many redirects fetching JWKS at {ku!r}",
     )
 
@@ -135,17 +132,14 @@ async def async_fetch_jwks(
                                          **({"Cache-Control": "no-cache"} if revalidate else {})},
                     follow_redirects=False, timeout=remaining_seconds(10.0),
                 ) as response:
-                    if response.is_redirect:
+                    if response.is_redirect and response.headers.get("location"):
                         location = urljoin(url, response.headers.get("location", ""))
                         _assert_same_host_https_redirect(location, allowed_host, domain_boundary)
                         url = location
                         continue
                     tls_cert = _extract_tls_cert(response)
                     if response.status_code != 200:
-                        raise VerificationError(
-                            VerificationCode.TLS_ERROR,
-                            f"JWKS fetch returned HTTP {response.status_code} for {url!r}",
-                        )
+                        raise _http_error(url, response.status_code)
                     body = await _async_read_limited(
                         response, _MAX_JWKS_BODY_BYTES, VerificationCode.RECORD_INVALID,
                         f"JWKS response body too large for {url!r}",
@@ -157,37 +151,71 @@ async def async_fetch_jwks(
         if owned_client:
             await client.aclose()
     raise VerificationError(
-        VerificationCode.TLS_ERROR,
+        VerificationCode.FETCH_POLICY_DENIED,
         f"Too many redirects fetching JWKS at {ku!r}",
     )
 
 
 def _parse_jwks_body(body: bytes, url: str) -> JWKS:
+    try:
+        return _parse_jwks_document(json.loads(body))
+    except (ValueError, UnicodeError) as exc:
+        raise VerificationError(
+            VerificationCode.RECORD_INVALID, f"JWKS response is not valid JSON for {url!r}",
+        ) from exc
+
+
+def _parse_jwks_document(data: object) -> JWKS:
     from ._crypto import jwk_from_dict
 
     try:
-        data: dict[str, Any] = json.loads(body)
-        keys = [jwk_from_dict(k) for k in data.get("keys", [])]
+        if not isinstance(data, dict) or not isinstance(data.get("keys"), list):
+            raise ValueError("JWKS must contain a keys array")
+        jwks = JWKS(keys=[jwk_from_dict(k) for k in data["keys"]])
+        jwks.validate()
+        return jwks
+    except VerificationError:
+        raise
     except Exception as exc:
         raise VerificationError(
-            VerificationCode.RECORD_INVALID,
-            f"JWKS response is not valid JSON for {url!r}",
+            VerificationCode.RECORD_INVALID, "invalid JWKS document",
         ) from exc
-    return JWKS(keys=keys)
+
+
+def _http_error(url: str, status: int) -> VerificationError:
+    return VerificationError(
+        VerificationCode.HTTP_ERROR,
+        f"Endpoint returned HTTP {status} for {url!r}",
+        http_status=status,
+        transient=status in (408, 429) or 500 <= status <= 599,
+    )
+
+
+def _transport_error(
+    url: str, exc: BaseException, unavailable: VerificationCode,
+) -> VerificationError:
+    cause: BaseException | None = exc
+    seen: set[int] = set()
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        if isinstance(cause, ssl.SSLError) or SSRF_BLOCK_MARKER in str(cause):
+            detail = (
+                f"SSRF guard rejected endpoint ({SSRF_BLOCK_MARKER})"
+                if SSRF_BLOCK_MARKER in str(cause) else "TLS/policy failure"
+            )
+            return VerificationError(
+                VerificationCode.FETCH_POLICY_DENIED
+                if SSRF_BLOCK_MARKER in str(cause) else VerificationCode.TLS_ERROR,
+                f"{detail} fetching {url!r}", cause=exc,
+            )
+        cause = cause.__cause__ or cause.__context__
+    return VerificationError(
+        unavailable, f"Endpoint unavailable: {url!r}", transient=True, cause=exc,
+    )
 
 
 def _jwks_transport_error(url: str, exc: httpx.TransportError) -> VerificationError:
-    if isinstance(exc, httpx.ConnectError):
-        return VerificationError(
-            VerificationCode.TLS_ERROR,
-            f"TLS/connection error fetching JWKS at {url!r}: {exc}",
-            transient=SSRF_BLOCK_MARKER not in str(exc),
-        )
-    return VerificationError(
-        VerificationCode.DNS_RESOLUTION,
-        f"Network error fetching JWKS at {url!r}: {exc}",
-        transient=True,
-    )
+    return _transport_error(url, exc, VerificationCode.JWKS_UNAVAILABLE)
 
 
 # ---------------------------------------------------------------------------
@@ -227,23 +255,19 @@ def fetch_agent_status(
                     follow_redirects=False,
                     timeout=remaining_seconds(10.0),
                 ) as response:
-                    if response.is_redirect:
+                    if response.is_redirect and response.headers.get("location"):
                         location = urljoin(url, response.headers.get("location", ""))
                         _assert_https_redirect(location)
                         url = location
                         continue
 
                     if response.status_code != 200:
-                        raise VerificationError(
-                            VerificationCode.STATUS_NOT_ACTIVE,
-                            f"Status endpoint returned HTTP {response.status_code} for {url!r}",
-                            transient=response.status_code >= 500,
-                        )
+                        raise _http_error(url, response.status_code)
 
                     body = _read_limited(
                         response,
                         _MAX_STATUS_BODY_BYTES,
-                        VerificationCode.STATUS_NOT_ACTIVE,
+                        VerificationCode.RECORD_INVALID,
                         f"Status response body too large for {url!r}",
                     )
             except VerificationError:
@@ -257,7 +281,7 @@ def fetch_agent_status(
             client.close()
 
     raise VerificationError(
-        VerificationCode.TLS_ERROR,
+        VerificationCode.FETCH_POLICY_DENIED,
         f"Too many redirects fetching status at {su!r}",
     )
 
@@ -294,19 +318,15 @@ async def async_fetch_agent_status(
                     },
                     follow_redirects=False, timeout=remaining_seconds(10.0),
                 ) as response:
-                    if response.is_redirect:
+                    if response.is_redirect and response.headers.get("location"):
                         location = urljoin(url, response.headers.get("location", ""))
                         _assert_https_redirect(location)
                         url = location
                         continue
                     if response.status_code != 200:
-                        raise VerificationError(
-                            VerificationCode.STATUS_NOT_ACTIVE,
-                            f"Status endpoint returned HTTP {response.status_code} for {url!r}",
-                            transient=response.status_code >= 500,
-                        )
+                        raise _http_error(url, response.status_code)
                     body = await _async_read_limited(
-                        response, _MAX_STATUS_BODY_BYTES, VerificationCode.STATUS_NOT_ACTIVE,
+                        response, _MAX_STATUS_BODY_BYTES, VerificationCode.RECORD_INVALID,
                         f"Status response body too large for {url!r}",
                     )
             except httpx.TransportError as exc:
@@ -316,30 +336,13 @@ async def async_fetch_agent_status(
         if owned_client:
             await client.aclose()
     raise VerificationError(
-        VerificationCode.TLS_ERROR,
+        VerificationCode.FETCH_POLICY_DENIED,
         f"Too many redirects fetching status at {su!r}",
     )
 
 
 def _status_transport_error(url: str, exc: httpx.TransportError) -> VerificationError:
-    if isinstance(exc, httpx.ConnectError):
-        if SSRF_BLOCK_MARKER in str(exc):
-            return VerificationError(
-                VerificationCode.TLS_ERROR,
-                f"status endpoint {url!r} rejected: resolves to a "
-                "non-public address (SSRF guard)",
-                transient=False,
-            )
-        return VerificationError(
-            VerificationCode.TLS_ERROR,
-            f"TLS/connection error fetching status at {url!r}: {exc}",
-            transient=True,
-        )
-    return VerificationError(
-        VerificationCode.DNS_RESOLUTION,
-        f"Network error fetching status at {url!r}: {exc}",
-        transient=True,
-    )
+    return _transport_error(url, exc, VerificationCode.STATUS_UNAVAILABLE)
 
 
 def _parse_status_body(body: bytes | bytearray, url: str) -> AgentStatus:
@@ -347,10 +350,17 @@ def _parse_status_body(body: bytes | bytearray, url: str) -> AgentStatus:
         data = json.loads(body)
     except Exception as exc:
         raise VerificationError(
-            VerificationCode.STATUS_NOT_ACTIVE,
+            VerificationCode.RECORD_INVALID,
             f"Status endpoint returned non-JSON response for {url!r}",
         ) from exc
-    return _parse_agent_status_from_dict(data)
+    try:
+        status = _parse_agent_status_from_dict(data)
+        status.validate()
+        return status
+    except Exception as exc:
+        raise VerificationError(
+            VerificationCode.RECORD_INVALID, "invalid agent status document",
+        ) from exc
 
 
 def _parse_agent_status_from_dict(data: object) -> AgentStatus:
@@ -439,16 +449,14 @@ def _assert_https_redirect(location: str) -> None:
             VerificationCode.TLS_ERROR,
             f"Invalid HTTPS URL {location!r}: {exc}",
         ) from exc
-    if (
-        parsed.scheme != "https"
-        or parsed.hostname is None
-        or parsed.username is not None
-        or parsed.password is not None
-        or "#" in location
-    ):
+    if parsed.username is not None or parsed.password is not None or "#" in location:
         raise VerificationError(
-            VerificationCode.TLS_ERROR,
-            f"URL must be absolute HTTPS without credentials or a fragment: {location!r}",
+            VerificationCode.FETCH_POLICY_DENIED,
+            "URL credentials and fragments are forbidden",
+        )
+    if parsed.scheme != "https" or parsed.hostname is None:
+        raise VerificationError(
+            VerificationCode.TLS_ERROR, f"URL must be absolute HTTPS: {location!r}",
         )
 
 

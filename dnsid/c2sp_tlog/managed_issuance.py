@@ -37,7 +37,11 @@ from .prepared import (
 
 @dataclass(frozen=True)
 class ManagedIssuanceState:
-    """Recovery record bound to the registry URL/API and exact completed bytes."""
+    """Recovery record bound to the registry URL/API and exact completed bytes.
+
+    The existing idempotency_key identifies the local operation on both APIs;
+    only v1 sends it as transport metadata.
+    """
 
     domain: str
     governance_id: str

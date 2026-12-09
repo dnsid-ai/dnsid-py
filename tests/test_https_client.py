@@ -186,7 +186,7 @@ class TestRelativeRedirect:
         )
         with pytest.raises(VerificationError) as exc_info:
             fetch_agent_status("https://agent.example.com/status", transport=transport)
-        assert exc_info.value.code == VerificationCode.TLS_ERROR
+        assert exc_info.value.code == VerificationCode.FETCH_POLICY_DENIED
         assert len(transport.requests) == 1
 
     @pytest.mark.parametrize(
@@ -200,7 +200,7 @@ class TestRelativeRedirect:
         transport = _SequentialTransport([])
         with pytest.raises(VerificationError) as exc_info:
             fetch_agent_status(url, transport=transport)
-        assert exc_info.value.code == VerificationCode.TLS_ERROR
+        assert exc_info.value.code == VerificationCode.FETCH_POLICY_DENIED
         assert transport.requests == []
 
     def test_domain_boundary_allows_subdomain(self):
@@ -225,7 +225,7 @@ class _ChunkStream(httpx.SyncByteStream):
 
 
 def test_status_body_exact_limit_succeeds():
-    body = b'{"state":"ACTIVE"}'
+    body = _status_body()
     body += b" " * (_MAX_STATUS_BODY_BYTES - len(body))
     transport = httpx.MockTransport(lambda request: httpx.Response(200, content=body))
 
@@ -243,7 +243,7 @@ def test_status_body_one_byte_over_fails_while_streaming():
     with pytest.raises(VerificationError, match="too large") as exc_info:
         fetch_agent_status("https://agent.example/status", transport=transport)
 
-    assert exc_info.value.code is VerificationCode.STATUS_NOT_ACTIVE
+    assert exc_info.value.code is VerificationCode.RECORD_INVALID
     assert stream.yielded == 2
     assert stream.closed
 
@@ -257,7 +257,9 @@ def test_status_requires_exact_http_200(status_code: int):
     with pytest.raises(VerificationError) as exc_info:
         fetch_agent_status("https://agent.example/status", transport=transport)
 
-    assert exc_info.value.code is VerificationCode.STATUS_NOT_ACTIVE
+    assert exc_info.value.code is VerificationCode.HTTP_ERROR
+    assert exc_info.value.http_status == status_code
+    assert not exc_info.value.transient
 
 
 def test_jwks_requires_exact_http_200():
@@ -268,7 +270,9 @@ def test_jwks_requires_exact_http_200():
     with pytest.raises(VerificationError) as exc_info:
         fetch_jwks("https://agent.example/jwks", "agent.example", transport=transport)
 
-    assert exc_info.value.code is VerificationCode.TLS_ERROR
+    assert exc_info.value.code is VerificationCode.HTTP_ERROR
+    assert exc_info.value.http_status == 201
+    assert not exc_info.value.transient
 
 
 def test_redirect_response_body_is_closed():

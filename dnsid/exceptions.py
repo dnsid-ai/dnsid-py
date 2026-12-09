@@ -158,6 +158,7 @@ class VerificationError(DNSidError):
         *,
         transient: bool = False,
         agent_state: str | None = None,
+        http_status: int | None = None,
         category: str | None = None,
         cause: BaseException | None = None,
         verified_governance_id: str | None = None,
@@ -169,8 +170,10 @@ class VerificationError(DNSidError):
             code: Failure category from :class:`~dnsid.enums.VerificationCode`.
             message: Human-readable description of the failure.
             transient: True when retrying the operation may succeed.
-            agent_state: Agent lifecycle state reported by the status endpoint,
-                when known.
+            agent_state: Validated non-ACTIVE lifecycle state, only for
+                ``STATUS_NOT_ACTIVE``. Never inferred from an HTTP response code.
+            http_status: Required unexpected response status for ``HTTP_ERROR``;
+                absent for all other codes, including TLS, policy, and transport failures.
             category: Stable lifecycle failure-category string, when the
                 failure maps to one (see LifecycleErrorCategory).
             cause: Underlying exception to chain as ``__cause__``.
@@ -184,6 +187,7 @@ class VerificationError(DNSidError):
         self.message = message
         self.transient = transient
         self.agent_state = agent_state
+        self.http_status = http_status
         self.category = category
         self.verified_governance_id = verified_governance_id
         self.verified_entity_key_thumbprint = verified_entity_key_thumbprint

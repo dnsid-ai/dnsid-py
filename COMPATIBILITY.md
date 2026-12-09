@@ -67,8 +67,18 @@ Pass `next_cursor` back as `cursor` without decoding or changing it. v2 listing
 defaults to registrations that have not ended. Identify rows by stream ID because
 names can be reused. Each v2 page is a fresh query, not a snapshot.
 
-Preparation and submission retain a local journal key but send no `Idempotency-Key`
-header. Incomplete submissions use registration reads before any exact-byte retry;
+Design baseline: [`f4eb531`](https://github.com/dnsid-ai/dnsid-sdk-compliance/commit/f4eb531232b3b2af00147d422d898f294e113b3d).
+
+For v2, low-level issuance preparation, rotation preparation, and submission
+accept an omitted `idempotency_key` and ignore any supplied value without validation
+or an `Idempotency-Key` header. This applies to sync and async methods. v1 requires
+a key of 1–200 UTF-8 bytes without surrounding whitespace and sends it unchanged;
+omission or an invalid key raises `ArgumentError` before requests.
+Managed issuance and rotation retain the existing `idempotency_key`, saved
+registry/stream/key bindings, and exact signed bytes on both APIs. v2 uses the
+key only as the local recovery identifier and never sends it. Existing records
+need no additional operation-identifier field or migration.
+Incomplete submissions use registration reads before any exact-byte retry;
 v2 `submit_prepared_event` does
 this read itself and accepts an optional `search: SubmissionSearch`. The callable
 searches the saved stream's verified history for exact bytes and returns an accepted
