@@ -1,4 +1,11 @@
 
+## [0.39.1] - 2026-12-09
+
+### Bug Fixes
+
+- fix: align verification and recovery with compliance design ([#164](https://github.com/dnsid-ai/dnsid-py/pull/164))
+
+
 ## [0.39.0] - 2026-12-08
 
 ### Features
