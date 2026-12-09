@@ -1,0 +1,744 @@
+{
+  "schemaVersion": 1,
+  "description": "Cross-SDK conformance vectors for the Known Verifier Extension (UNREGISTERED outcome, permanent registration URL, strict/optional gate modes, OWS/partial-header rules, and fail-closed non-conflation).",
+  "spec": "../14-known-verifier.md",
+  "registrationUrl": "https://knownsystems.ai/register",
+  "domainCases": [
+    {
+      "id": "domain-verified-strict",
+      "description": "Valid registered domain succeeds in STRICT mode without invoking observer.",
+      "mode": "STRICT",
+      "domain": "agent.example.com",
+      "underlying": {
+        "kind": "verified",
+        "domain": "agent.example.com"
+      },
+      "expect": {
+        "kind": "outcome",
+        "status": "VERIFIED",
+        "allowed": true,
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "domain-verified-optional",
+      "description": "Valid registered domain succeeds in OPTIONAL mode without invoking observer.",
+      "mode": "OPTIONAL",
+      "domain": "agent.example.com",
+      "underlying": {
+        "kind": "verified",
+        "domain": "agent.example.com"
+      },
+      "expect": {
+        "kind": "outcome",
+        "status": "VERIFIED",
+        "allowed": true,
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "domain-nxdomain-strict",
+      "description": "RecordNotFound (NXDOMAIN) rejects with UnregisteredError and fixed URL in STRICT mode.",
+      "mode": "STRICT",
+      "domain": "Unregistered.Example.COM.",
+      "underlying": {
+        "kind": "verification_error",
+        "code": "RecordNotFound",
+        "transient": false,
+        "message": "no _dnsid TXT record found for unregistered.example.com (NXDOMAIN)"
+      },
+      "expect": {
+        "kind": "unregistered_error",
+        "reason": "RECORD_NOT_FOUND",
+        "registrationUrl": "https://knownsystems.ai/register",
+        "subject": "unregistered.example.com",
+        "transient": false,
+        "observerCalls": 1
+      }
+    },
+    {
+      "id": "domain-nodata-strict",
+      "description": "RecordNotFound (NODATA) rejects with UnregisteredError and fixed URL in STRICT mode.",
+      "mode": "STRICT",
+      "domain": "nodata.example.com",
+      "underlying": {
+        "kind": "verification_error",
+        "code": "RecordNotFound",
+        "transient": false,
+        "message": "no _dnsid TXT record found for nodata.example.com (NODATA)"
+      },
+      "expect": {
+        "kind": "unregistered_error",
+        "reason": "RECORD_NOT_FOUND",
+        "registrationUrl": "https://knownsystems.ai/register",
+        "subject": "nodata.example.com",
+        "transient": false,
+        "observerCalls": 1
+      }
+    },
+    {
+      "id": "domain-not-found-optional",
+      "description": "RecordNotFound logs via observer and returns UNREGISTERED with allowed=true in OPTIONAL mode.",
+      "mode": "OPTIONAL",
+      "domain": "unregistered.example.com",
+      "underlying": {
+        "kind": "verification_error",
+        "code": "RecordNotFound",
+        "transient": false,
+        "message": "no _dnsid TXT record found"
+      },
+      "expect": {
+        "kind": "outcome",
+        "status": "UNREGISTERED",
+        "allowed": true,
+        "reason": "RECORD_NOT_FOUND",
+        "registrationUrl": "https://knownsystems.ai/register",
+        "subject": "unregistered.example.com",
+        "observerCalls": 1
+      }
+    },
+    {
+      "id": "domain-idna-not-found-optional",
+      "description": "IDNA U-label domain normalizes to A-label in UNREGISTERED subject.",
+      "mode": "OPTIONAL",
+      "domain": "bücher.example.com",
+      "underlying": {
+        "kind": "verification_error",
+        "code": "RecordNotFound",
+        "transient": false,
+        "message": "no _dnsid TXT record found"
+      },
+      "expect": {
+        "kind": "outcome",
+        "status": "UNREGISTERED",
+        "allowed": true,
+        "reason": "RECORD_NOT_FOUND",
+        "registrationUrl": "https://knownsystems.ai/register",
+        "subject": "xn--bcher-kva.example.com",
+        "observerCalls": 1
+      }
+    },
+    {
+      "id": "domain-dns-resolution-strict",
+      "description": "Transient DNSResolution (SERVFAIL/timeout) is NOT mapped to UNREGISTERED in STRICT mode.",
+      "mode": "STRICT",
+      "domain": "flaky.example.com",
+      "underlying": {
+        "kind": "verification_error",
+        "code": "DNSResolution",
+        "transient": true,
+        "message": "DNS lookup timed out"
+      },
+      "expect": {
+        "kind": "passthrough_error",
+        "code": "DNSResolution",
+        "transient": true,
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "domain-dns-resolution-optional",
+      "description": "Transient DNSResolution MUST remain a hard error in OPTIONAL mode.",
+      "mode": "OPTIONAL",
+      "domain": "flaky.example.com",
+      "underlying": {
+        "kind": "verification_error",
+        "code": "DNSResolution",
+        "transient": true,
+        "message": "SERVFAIL"
+      },
+      "expect": {
+        "kind": "passthrough_error",
+        "code": "DNSResolution",
+        "transient": true,
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "domain-dnssec-failed-optional",
+      "description": "DNSSECFailed MUST remain a hard error in OPTIONAL mode.",
+      "mode": "OPTIONAL",
+      "domain": "spoofed.example.com",
+      "underlying": {
+        "kind": "verification_error",
+        "code": "DNSSECFailed",
+        "transient": false,
+        "message": "DNSSEC validation failed"
+      },
+      "expect": {
+        "kind": "passthrough_error",
+        "code": "DNSSECFailed",
+        "transient": false,
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "domain-record-invalid-optional",
+      "description": "RecordInvalid MUST remain a hard error in OPTIONAL mode.",
+      "mode": "OPTIONAL",
+      "domain": "broken.example.com",
+      "underlying": {
+        "kind": "verification_error",
+        "code": "RecordInvalid",
+        "transient": false,
+        "message": "malformed _dnsid TXT record"
+      },
+      "expect": {
+        "kind": "passthrough_error",
+        "code": "RecordInvalid",
+        "transient": false,
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "domain-signature-invalid-optional",
+      "description": "SignatureInvalid MUST remain a hard error in OPTIONAL mode.",
+      "mode": "OPTIONAL",
+      "domain": "tampered.example.com",
+      "underlying": {
+        "kind": "verification_error",
+        "code": "SignatureInvalid",
+        "transient": false,
+        "message": "record signature verification failed"
+      },
+      "expect": {
+        "kind": "passthrough_error",
+        "code": "SignatureInvalid",
+        "transient": false,
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "domain-key-not-found-optional",
+      "description": "KeyNotFound MUST remain a hard error in OPTIONAL mode.",
+      "mode": "OPTIONAL",
+      "domain": "missing-key.example.com",
+      "underlying": {
+        "kind": "verification_error",
+        "code": "KeyNotFound",
+        "transient": false,
+        "message": "signing key not found in JWKS"
+      },
+      "expect": {
+        "kind": "passthrough_error",
+        "code": "KeyNotFound",
+        "transient": false,
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "domain-jwks-unavailable-optional",
+      "description": "Transient JWKSUnavailable MUST remain a hard error in OPTIONAL mode.",
+      "mode": "OPTIONAL",
+      "domain": "jwks-down.example.com",
+      "underlying": {
+        "kind": "verification_error",
+        "code": "JWKSUnavailable",
+        "transient": true,
+        "message": "failed to fetch JWKS endpoint"
+      },
+      "expect": {
+        "kind": "passthrough_error",
+        "code": "JWKSUnavailable",
+        "transient": true,
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "domain-status-unavailable-optional",
+      "description": "Transient StatusUnavailable MUST remain a hard error in OPTIONAL mode.",
+      "mode": "OPTIONAL",
+      "domain": "status-down.example.com",
+      "underlying": {
+        "kind": "verification_error",
+        "code": "StatusUnavailable",
+        "transient": true,
+        "message": "status endpoint unreachable"
+      },
+      "expect": {
+        "kind": "passthrough_error",
+        "code": "StatusUnavailable",
+        "transient": true,
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "domain-revoked-optional",
+      "description": "REVOKED identity (StatusNotActive) MUST remain a hard error in OPTIONAL mode with AgentState preserved.",
+      "mode": "OPTIONAL",
+      "domain": "revoked.example.com",
+      "underlying": {
+        "kind": "verification_error",
+        "code": "StatusNotActive",
+        "agentState": "REVOKED",
+        "transient": false,
+        "message": "agent status is REVOKED"
+      },
+      "expect": {
+        "kind": "passthrough_error",
+        "code": "StatusNotActive",
+        "agentState": "REVOKED",
+        "transient": false,
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "domain-retired-optional",
+      "description": "RETIRED identity (StatusNotActive) MUST remain a hard error in OPTIONAL mode with AgentState preserved.",
+      "mode": "OPTIONAL",
+      "domain": "retired.example.com",
+      "underlying": {
+        "kind": "verification_error",
+        "code": "StatusNotActive",
+        "agentState": "RETIRED",
+        "transient": false,
+        "message": "agent status is RETIRED"
+      },
+      "expect": {
+        "kind": "passthrough_error",
+        "code": "StatusNotActive",
+        "agentState": "RETIRED",
+        "transient": false,
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "domain-log-terminal-state-optional",
+      "description": "Lifecycle log TERMINAL_STATE error (LogError) MUST remain a hard error in OPTIONAL mode.",
+      "mode": "OPTIONAL",
+      "domain": "post-terminal.example.com",
+      "underlying": {
+        "kind": "verification_error",
+        "code": "LogError",
+        "errorCategory": "TERMINAL_STATE",
+        "transient": false,
+        "message": "lifecycle event after terminal state"
+      },
+      "expect": {
+        "kind": "passthrough_error",
+        "code": "LogError",
+        "errorCategory": "TERMINAL_STATE",
+        "transient": false,
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "domain-key-age-exceeded-optional",
+      "description": "KeyAgeExceeded MUST remain a hard error in OPTIONAL mode.",
+      "mode": "OPTIONAL",
+      "domain": "stale-key.example.com",
+      "underlying": {
+        "kind": "verification_error",
+        "code": "KeyAgeExceeded",
+        "transient": false,
+        "message": "operational key exceeds max age"
+      },
+      "expect": {
+        "kind": "passthrough_error",
+        "code": "KeyAgeExceeded",
+        "transient": false,
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "domain-log-error-optional",
+      "description": "LogError MUST remain a hard error in OPTIONAL mode.",
+      "mode": "OPTIONAL",
+      "domain": "bad-log.example.com",
+      "underlying": {
+        "kind": "verification_error",
+        "code": "LogError",
+        "transient": false,
+        "message": "transparency log inclusion check failed"
+      },
+      "expect": {
+        "kind": "passthrough_error",
+        "code": "LogError",
+        "transient": false,
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "domain-counterparty-not-accepted-optional",
+      "description": "CounterpartyNotAccepted MUST remain a hard error in OPTIONAL mode.",
+      "mode": "OPTIONAL",
+      "domain": "denied.example.com",
+      "underlying": {
+        "kind": "verification_error",
+        "code": "CounterpartyNotAccepted",
+        "transient": false,
+        "message": "counterparty policy rejected agent"
+      },
+      "expect": {
+        "kind": "passthrough_error",
+        "code": "CounterpartyNotAccepted",
+        "transient": false,
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "domain-argument-error-optional",
+      "description": "ArgumentError (e.g. empty domain) MUST remain a hard error in OPTIONAL mode.",
+      "mode": "OPTIONAL",
+      "domain": "",
+      "underlying": {
+        "kind": "argument_error",
+        "message": "domain must not be empty"
+      },
+      "expect": {
+        "kind": "passthrough_argument_error",
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "domain-validation-error-optional",
+      "description": "ValidationError (e.g. invalid FQDN label) MUST remain a hard error in OPTIONAL mode.",
+      "mode": "OPTIONAL",
+      "domain": "-invalid-.example.com",
+      "underlying": {
+        "kind": "validation_error",
+        "message": "invalid DNS label"
+      },
+      "expect": {
+        "kind": "passthrough_validation_error",
+        "observerCalls": 0
+      }
+    }
+  ],
+  "httpCases": [
+    {
+      "id": "http-unsigned-strict",
+      "description": "Unsigned HTTP request rejects with UnregisteredError (MISSING_HTTP_SIGNATURE) in STRICT mode without calling HTTP verifier.",
+      "mode": "STRICT",
+      "headers": {},
+      "underlying": {
+        "kind": "must_not_be_called"
+      },
+      "expect": {
+        "kind": "unregistered_error",
+        "reason": "MISSING_HTTP_SIGNATURE",
+        "registrationUrl": "https://knownsystems.ai/register",
+        "transient": false,
+        "observerCalls": 1
+      }
+    },
+    {
+      "id": "http-unsigned-whitespace-strict",
+      "description": "HTTP request with OWS-only Signature and Signature-Input headers (SP/HTAB only) is treated as unsigned.",
+      "mode": "STRICT",
+      "headers": {
+        "Signature": "  \t ",
+        "Signature-Input": " "
+      },
+      "underlying": {
+        "kind": "must_not_be_called"
+      },
+      "expect": {
+        "kind": "unregistered_error",
+        "reason": "MISSING_HTTP_SIGNATURE",
+        "registrationUrl": "https://knownsystems.ai/register",
+        "transient": false,
+        "observerCalls": 1
+      }
+    },
+    {
+      "id": "http-unsigned-optional",
+      "description": "Unsigned HTTP request logs and returns UNREGISTERED (allowed=true) in OPTIONAL mode.",
+      "mode": "OPTIONAL",
+      "headers": {},
+      "underlying": {
+        "kind": "must_not_be_called"
+      },
+      "expect": {
+        "kind": "outcome",
+        "status": "UNREGISTERED",
+        "allowed": true,
+        "reason": "MISSING_HTTP_SIGNATURE",
+        "registrationUrl": "https://knownsystems.ai/register",
+        "observerCalls": 1
+      }
+    },
+    {
+      "id": "http-partial-signature-only-optional",
+      "description": "Signature without Signature-Input delegates to OSS verifier and fails closed even in OPTIONAL mode.",
+      "mode": "OPTIONAL",
+      "headers": {
+        "Signature": "sig1=:AAAA:"
+      },
+      "underlying": {
+        "kind": "verification_error",
+        "code": "SignatureInvalid",
+        "transient": false,
+        "message": "missing Signature-Input header"
+      },
+      "expect": {
+        "kind": "passthrough_error",
+        "code": "SignatureInvalid",
+        "transient": false,
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "http-partial-signature-input-only-optional",
+      "description": "Signature-Input without Signature delegates to OSS verifier and fails closed even in OPTIONAL mode.",
+      "mode": "OPTIONAL",
+      "headers": {
+        "Signature-Input": "sig1=(\"@method\");keyid=\"agent.example.com#k1\""
+      },
+      "underlying": {
+        "kind": "verification_error",
+        "code": "SignatureInvalid",
+        "transient": false,
+        "message": "missing Signature header"
+      },
+      "expect": {
+        "kind": "passthrough_error",
+        "code": "SignatureInvalid",
+        "transient": false,
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "http-partial-whitespace-signature-optional",
+      "description": "OWS-only Signature paired with non-blank Signature-Input is partial and MUST fail closed in OPTIONAL mode.",
+      "mode": "OPTIONAL",
+      "headers": {
+        "Signature": "   \t",
+        "Signature-Input": "sig1=(\"@method\");keyid=\"agent.example.com#k1\""
+      },
+      "underlying": {
+        "kind": "verification_error",
+        "code": "SignatureInvalid",
+        "transient": false,
+        "message": "missing Signature header"
+      },
+      "expect": {
+        "kind": "passthrough_error",
+        "code": "SignatureInvalid",
+        "transient": false,
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "http-non-ows-nbsp-optional",
+      "description": "Non-OWS whitespace (U+00A0 NBSP) in Signature header MUST NOT be stripped as blank; delegates and fails closed in OPTIONAL mode.",
+      "mode": "OPTIONAL",
+      "headers": {
+        "Signature": "\u00a0",
+        "Signature-Input": ""
+      },
+      "underlying": {
+        "kind": "verification_error",
+        "code": "SignatureInvalid",
+        "transient": false,
+        "message": "invalid Signature header"
+      },
+      "expect": {
+        "kind": "passthrough_error",
+        "code": "SignatureInvalid",
+        "transient": false,
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "http-malformed-both-headers-optional",
+      "description": "Malformed syntax with both Signature and Signature-Input present MUST fail closed in OPTIONAL mode.",
+      "mode": "OPTIONAL",
+      "headers": {
+        "Signature": "not-valid-sf",
+        "Signature-Input": "also-not-valid-sf"
+      },
+      "underlying": {
+        "kind": "verification_error",
+        "code": "RecordInvalid",
+        "transient": false,
+        "message": "malformed Signature-Input dictionary"
+      },
+      "expect": {
+        "kind": "passthrough_error",
+        "code": "RecordInvalid",
+        "transient": false,
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "http-signed-record-not-found-strict",
+      "description": "Signed HTTP request whose claimed agent has no _dnsid record yields UnregisteredError(RECORD_NOT_FOUND) in STRICT mode.",
+      "mode": "STRICT",
+      "headers": {
+        "Signature": "sig1=:AAAA:",
+        "Signature-Input": "sig1=(\"@method\");keyid=\"newagent.example.com#k1\";tag=\"dnsid-http-sig-v1\""
+      },
+      "underlying": {
+        "kind": "verification_error",
+        "code": "RecordNotFound",
+        "transient": false,
+        "message": "no _dnsid TXT record found for newagent.example.com"
+      },
+      "expect": {
+        "kind": "unregistered_error",
+        "reason": "RECORD_NOT_FOUND",
+        "registrationUrl": "https://knownsystems.ai/register",
+        "subject": "newagent.example.com",
+        "transient": false,
+        "observerCalls": 1
+      }
+    },
+    {
+      "id": "http-signed-record-not-found-optional",
+      "description": "Signed HTTP request whose claimed agent has no _dnsid record yields UNREGISTERED (allowed=true) in OPTIONAL mode.",
+      "mode": "OPTIONAL",
+      "headers": {
+        "Signature": "sig1=:AAAA:",
+        "Signature-Input": "sig1=(\"@method\");keyid=\"newagent.example.com#k1\";tag=\"dnsid-http-sig-v1\""
+      },
+      "underlying": {
+        "kind": "verification_error",
+        "code": "RecordNotFound",
+        "transient": false,
+        "message": "no _dnsid TXT record found for newagent.example.com"
+      },
+      "expect": {
+        "kind": "outcome",
+        "status": "UNREGISTERED",
+        "allowed": true,
+        "reason": "RECORD_NOT_FOUND",
+        "registrationUrl": "https://knownsystems.ai/register",
+        "subject": "newagent.example.com",
+        "observerCalls": 1
+      }
+    },
+    {
+      "id": "http-signed-dns-resolution-optional",
+      "description": "Signed HTTP request failing with transient DNSResolution MUST remain a hard error in OPTIONAL mode.",
+      "mode": "OPTIONAL",
+      "headers": {
+        "Signature": "sig1=:AAAA:",
+        "Signature-Input": "sig1=(\"@method\");keyid=\"flaky.example.com#k1\";tag=\"dnsid-http-sig-v1\""
+      },
+      "underlying": {
+        "kind": "verification_error",
+        "code": "DNSResolution",
+        "transient": true,
+        "message": "DNS timeout"
+      },
+      "expect": {
+        "kind": "passthrough_error",
+        "code": "DNSResolution",
+        "transient": true,
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "http-signed-invalid-signature-optional",
+      "description": "Signed HTTP request with forged signature MUST remain a hard error in OPTIONAL mode.",
+      "mode": "OPTIONAL",
+      "headers": {
+        "Signature": "sig1=:AAAA:",
+        "Signature-Input": "sig1=(\"@method\");keyid=\"agent.example.com#k1\";tag=\"dnsid-http-sig-v1\""
+      },
+      "underlying": {
+        "kind": "verification_error",
+        "code": "SignatureInvalid",
+        "transient": false,
+        "message": "HTTP signature verification failed"
+      },
+      "expect": {
+        "kind": "passthrough_error",
+        "code": "SignatureInvalid",
+        "transient": false,
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "http-signed-verified-strict",
+      "description": "Valid signed HTTP request returns VERIFIED in STRICT mode without invoking observer.",
+      "mode": "STRICT",
+      "headers": {
+        "Signature": "sig1=:AAAA:",
+        "Signature-Input": "sig1=(\"@method\");keyid=\"agent.example.com#k1\";tag=\"dnsid-http-sig-v1\""
+      },
+      "underlying": {
+        "kind": "verified",
+        "domain": "agent.example.com"
+      },
+      "expect": {
+        "kind": "outcome",
+        "status": "VERIFIED",
+        "allowed": true,
+        "observerCalls": 0
+      }
+    }
+  ],
+  "sequenceCases": [
+    {
+      "id": "no-negative-cache-after-publication",
+      "description": "An UNREGISTERED result is never negatively cached; once the domain publishes a _dnsid record, the next call verifies it immediately.",
+      "mode": "STRICT",
+      "domain": "onboarding.example.com",
+      "steps": [
+        {
+          "underlying": {
+            "kind": "verification_error",
+            "code": "RecordNotFound",
+            "transient": false,
+            "message": "NXDOMAIN"
+          },
+          "expect": {
+            "kind": "unregistered_error",
+            "reason": "RECORD_NOT_FOUND",
+            "registrationUrl": "https://knownsystems.ai/register",
+            "subject": "onboarding.example.com",
+            "transient": false,
+            "observerCallsDelta": 1,
+            "observerCallsTotal": 1
+          }
+        },
+        {
+          "underlying": {
+            "kind": "verified",
+            "domain": "onboarding.example.com"
+          },
+          "expect": {
+            "kind": "outcome",
+            "status": "VERIFIED",
+            "allowed": true,
+            "observerCallsDelta": 0,
+            "observerCallsTotal": 1
+          }
+        }
+      ]
+    }
+  ],
+  "constructorCases": [
+    {
+      "id": "invalid-mode-rejected",
+      "description": "Unknown gate mode MUST fail closed with ArgumentError at construction.",
+      "mode": "PERMISSIVE",
+      "resolverPresent": true,
+      "expect": {
+        "kind": "argument_error"
+      }
+    },
+    {
+      "id": "nil-resolver-rejected",
+      "description": "Null/nil resolver MUST fail closed with ArgumentError at construction.",
+      "mode": "STRICT",
+      "resolverPresent": false,
+      "expect": {
+        "kind": "argument_error"
+      }
+    },
+    {
+      "id": "missing-http-verifier-rejected",
+      "description": "Calling VerifyHTTPRequest without a configured httpVerifier MUST fail closed with ArgumentError.",
+      "mode": "OPTIONAL",
+      "resolverPresent": true,
+      "httpVerifierPresent": false,
+      "operation": "verify_http_request",
+      "expect": {
+        "kind": "argument_error"
+      }
+    }
+  ]
+}
