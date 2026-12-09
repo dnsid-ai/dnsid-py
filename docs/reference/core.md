@@ -711,15 +711,15 @@ from dnsid import ManagedKeyRotationActivationError
 
 *Bases:* `DNSidError`
 
-Accepted managed rotation has incomplete local reconciliation.
+Accepted rotation is incomplete; only retry_publication permits visibility polling.
 
 ### `ManagedKeyRotationActivationError` constructor
 
 ```python
-ManagedKeyRotationActivationError(message: str, rotation: KeyRotationResult, *, cause: BaseException | None = None) -> None
+ManagedKeyRotationActivationError(message: str, rotation: KeyRotationResult, *, retry_publication: bool = False, cause: BaseException | None = None) -> None
 ```
 
-Initialize an activation, pause-release, or persistence failure.
+Initialize a local failure or an explicitly retryable publication observation.
 
 ## `sign_event_with_provider`
 

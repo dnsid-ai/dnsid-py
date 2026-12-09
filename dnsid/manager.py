@@ -1159,6 +1159,14 @@ class IdentityManager:
 
         try:
             ku_url = self._rotation_publication(rotation)
+        except Exception as exc:
+            raise ManagedKeyRotationActivationError(
+                "accepted managed key rotation is awaiting public confirmation",
+                self._clone_rotation(rotation),
+                retry_publication=True,
+                cause=exc,
+            ) from exc
+        try:
             self._reconcile_rotation_keys(rotation, previous, target)
         except Exception as exc:
             raise ManagedKeyRotationActivationError(

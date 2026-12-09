@@ -44,6 +44,7 @@ from .models import (
 )
 
 if TYPE_CHECKING:
+    from .aws_kms_key_provider import AwsKmsKeyState
     from .c2sp_tlog import C2spTlogTrustProfile
     from .interfaces import KeyProvider
     from .manager import IdentityManager, IdentityManagerDependencies
@@ -658,7 +659,9 @@ def _validate_key_source(source: KeySource) -> Any:
     return factory
 
 
-def _operational_key_provider(source: KeySource, domain: str) -> KeyProvider | None:
+def _operational_key_provider(
+    source: KeySource, domain: str, *, aws_state: AwsKmsKeyState | None = None,
+) -> KeyProvider | None:
     """Open an existing file/cloud key; construction never generates a key."""
     from .local_key_provider import LocalKeyProvider
 
@@ -672,6 +675,7 @@ def _operational_key_provider(source: KeySource, domain: str) -> KeyProvider | N
             BotoKmsFacade(session.client("kms", region_name=settings.get("region"))),
             AwsKmsConfig(
                 active_key_id=source.key_ref or "",
+                state=aws_state,
                 algorithm="ECDSA_SHA_256"
                 if settings.get("algorithm") == "ES256"
                 else "ED25519_SHA_512",
