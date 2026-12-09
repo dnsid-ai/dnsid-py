@@ -557,12 +557,14 @@ class RegistryClient(AbstractRegistryClient):
     def register_live_agent(
         self, input: LiveAgentRegistrationInput, idempotency_key: str
     ) -> LiveProvisioningResponse:
-        """Start managed Live registration and return its validated proof challenge.
+        """Start managed Live registration and return the assigned identity.
 
         ``POST /api/v1/agent`` sends fixed ``tier="live"`` and ``managed=true``
-        discriminators. Sign the exact base64url-decoded ``challenge_message``
-        bytes; use the derived :attr:`LiveProvisioningResponse.domain` for the
-        proof route.
+        discriminators. No registration nonce/proof exchange is needed: continue
+        from :attr:`LiveProvisioningResponse.agent_id` and ``domain`` to bilateral
+        ISSUANCE. ``challenge`` and ``challenge_message`` are optional compatibility
+        metadata from older registries and are not validated unless they are the
+        only source of the domain.
         """
         return self._run_registry(self._register_live_agent_steps(input, idempotency_key))
 
@@ -853,16 +855,22 @@ class RegistryClient(AbstractRegistryClient):
     ) -> LiveProofResponse:
         """Submit signed proof for managed Live provisioning.
 
+        .. deprecated:: 0.38
+            The registry no longer needs a registration proof; continue from the
+            assigned identity to ISSUANCE. Removal is tracked by dnsid#3638.
+
         ``POST /api/v1/agent/{domain}/proof`` requires owner/session/API-key
         credentials, not an agent bearer token. ``request.request_id`` is sent
         as the required ``Idempotency-Key`` header.
         """
+        _warn_live_proof_deprecated("submit_live_proof")
         return self._run_registry(self._submit_live_proof_steps(domain, request))
 
     async def async_submit_live_proof(
         self, domain: str, request: LiveProofRequest
     ) -> LiveProofResponse:
         """Async variant of :meth:`submit_live_proof` with the same validation and errors."""
+        _warn_live_proof_deprecated("async_submit_live_proof")
         return await self._async_run_registry(self._submit_live_proof_steps(domain, request))
 
     def _submit_live_proof_steps(
@@ -895,6 +903,10 @@ class RegistryClient(AbstractRegistryClient):
     ) -> LiveProofReissueResponse:
         """Request a replacement challenge for an expired managed Live proof.
 
+        .. deprecated:: 0.38
+            The registry no longer needs a registration proof; continue from the
+            assigned identity to ISSUANCE. Removal is tracked by dnsid#3638.
+
         ``POST /api/v1/agent/{domain}/proof/reissue`` requires owner/session/API-key
         credentials, not an agent bearer token. ``request.request_id`` is sent
         as the required ``Idempotency-Key`` header. The original public key is
@@ -902,12 +914,14 @@ class RegistryClient(AbstractRegistryClient):
         The replacement challenge supersedes every earlier challenge; only the
         latest message may be signed.
         """
+        _warn_live_proof_deprecated("reissue_live_proof")
         return self._run_registry(self._reissue_live_proof_steps(domain, request))
 
     async def async_reissue_live_proof(
         self, domain: str, request: LiveProofReissueRequest
     ) -> LiveProofReissueResponse:
         """Async variant of :meth:`reissue_live_proof` with the same validation and errors."""
+        _warn_live_proof_deprecated("async_reissue_live_proof")
         return await self._async_run_registry(self._reissue_live_proof_steps(domain, request))
 
     def _reissue_live_proof_steps(
@@ -1924,6 +1938,21 @@ def _require_string(data: dict[str, Any], field: str, label: str) -> str:
     return value
 
 
+def _warn_live_proof_deprecated(method: str) -> None:
+    import warnings
+
+    warnings.warn(
+        f"RegistryClient.{method} is deprecated: Live registration no longer needs a "
+        "nonce/proof exchange; continue from the assigned identity to ISSUANCE",
+        DeprecationWarning,
+        stacklevel=3,
+    )
+
+
+def _optional_string(data: dict[str, Any], field: str, label: str) -> str:
+    return "" if data.get(field) is None else _require_string(data, field, label)
+
+
 def _require_str(data: dict[str, Any], field: str, label: str) -> str:
     value = _require_string(data, field, label)
     if not value:
@@ -2091,18 +2120,12 @@ def _live_provisioning_from_response(
     request_id = _require_str(data, "request_id", label)
     agent_id = _require_str(data, "agent_id", label)
     status = _require_str(data, "status", label)
-    challenge = _require_string(data, "challenge", label)
-    challenge_message = _require_string(data, "challenge_message", label)
+    # The nonce/proof exchange is retired: challenge members are optional
+    # compatibility metadata and are never required, signed or submitted.
+    challenge = _optional_string(data, "challenge", label)
+    challenge_message = _optional_string(data, "challenge_message", label)
     domain = ""
     transcript = None
-    if status == "challenge_pending":
-        domain, transcript = _live_challenge_from_response(
-            label=label,
-            agent_id=agent_id,
-            challenge=challenge,
-            challenge_message=challenge_message,
-            expected_key_id=public_key.thumbprint(),
-        )
     if data.get("domain") not in (None, ""):
         from ._utils import normalize_fqdn
         from .exceptions import ValidationError
@@ -2110,10 +2133,17 @@ def _live_provisioning_from_response(
         wire_domain = data["domain"]
         if not isinstance(wire_domain, str):
             raise ValidationError("Live provisioning domain must be a valid agent domain")
-        wire_domain = normalize_fqdn(wire_domain, agent_fqdn=True)
-        if domain and domain != wire_domain:
-            raise ValidationError("Live provisioning domain differs from the proof transcript")
-        domain = wire_domain
+        domain = normalize_fqdn(wire_domain, agent_fqdn=True)
+    elif status == "challenge_pending" and challenge and challenge_message:
+        # ponytail: older registries name the domain only in the transcript;
+        # drop this fallback with the compatibility transcript (dnsid#3638).
+        domain, transcript = _live_challenge_from_response(
+            label=label,
+            agent_id=agent_id,
+            challenge=challenge,
+            challenge_message=challenge_message,
+            expected_key_id=public_key.thumbprint(),
+        )
     return LiveProvisioningResponse(
         request_id=request_id,
         agent_id=agent_id,
