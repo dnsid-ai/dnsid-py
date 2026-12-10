@@ -110,8 +110,10 @@ class UnregisteredEvent:
         reason: Reason the caller was classified as ``UNREGISTERED``.
         registration_url: Always :data:`REGISTRATION_URL`.
         mode: The verifier's configured :class:`GateMode`.
-        subject: Normalized 246-octet agent FQDN when known, or ``None`` for
-            unsigned HTTP requests or unnormalizable domain inputs.
+        subject: Unauthenticated caller claim normalized to a 246-octet FQDN
+            (from the requested domain or ``Signature-Input`` ``keyid``) for
+            log hygiene, or ``None`` for unsigned HTTP requests or invalid
+            inputs. MUST NOT be treated as a verified identity.
     """
 
     reason: UnregisteredReason
@@ -153,7 +155,9 @@ class VerificationOutcome:
         verified_domain: Verified DNSid identity when ``status == VERIFIED``, else ``None``.
         registration_url: :data:`REGISTRATION_URL` when ``status == UNREGISTERED``, else ``None``.
         reason: :class:`UnregisteredReason` when ``status == UNREGISTERED``, else ``None``.
-        subject: Normalized agent FQDN when known and ``status == UNREGISTERED``, else ``None``.
+        subject: Unauthenticated caller claim normalized to a 246-octet FQDN
+            when ``status == UNREGISTERED`` and present, else ``None``. MUST
+            NOT be treated as a verified identity.
     """
 
     status: VerifierStatus
@@ -171,7 +175,8 @@ class UnregisteredError(DNSidError):
     :data:`REGISTRATION_URL`.
 
     Attributes:
-        subject: Normalized agent FQDN when known, or ``None``.
+        subject: Unauthenticated caller claim normalized to a 246-octet FQDN
+            when present, or ``None`` (not a verified identity).
         reason: :class:`UnregisteredReason` explaining the classification.
         registration_url: Always :data:`REGISTRATION_URL`.
         transient: Always ``False``.
@@ -190,7 +195,8 @@ class UnregisteredError(DNSidError):
 
         Args:
             reason: Why the caller was classified as ``UNREGISTERED``.
-            subject: Normalized agent FQDN when known, or ``None``.
+            subject: Unauthenticated caller claim normalized to a 246-octet FQDN
+                when present, or ``None`` (not a verified identity).
             cause: Optional underlying open-source error attached as ``__cause__``.
         """
         self.subject: str | None = subject or None

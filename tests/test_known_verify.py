@@ -296,7 +296,7 @@ def test_core_package_does_not_reexport_or_import_known_verify() -> None:
         "create_known_verifier",
     }
     # Confirm leaf verify-only module pulls no foundry or cloud KMS modules in a fresh interpreter.
-    proc = subprocess.run(
+    proc = subprocess.run(  # noqa: S603 -- fixed Python interpreter with constant isolation script
         [
             sys.executable,
             "-c",
@@ -887,8 +887,8 @@ async def test_all_57_vendored_conformance_vectors_sync_and_async() -> None:
         def _call_sync_domain(v: KnownVerifier = kv_s, dom: str = tc["domain"], c: bool = is_canceled) -> Any:
             if c:
                 cancel_ev = threading.Event()
-                cancel_ev.set()
                 with verification_budget(5.0, cancelled=cancel_ev):
+                    cancel_ev.set()
                     return v.verify_domain(dom)
             return v.verify_domain(dom)
 
@@ -906,8 +906,8 @@ async def test_all_57_vendored_conformance_vectors_sync_and_async() -> None:
         async def _call_async_domain(v: KnownVerifier = kv_a, dom: str = tc["domain"], c: bool = is_canceled) -> Any:
             if c:
                 cancel_ev = threading.Event()
-                cancel_ev.set()
                 with verification_budget(5.0, cancelled=cancel_ev):
+                    cancel_ev.set()
                     return await v.async_verify_domain(dom)
             return await v.async_verify_domain(dom)
 
@@ -949,8 +949,8 @@ async def test_all_57_vendored_conformance_vectors_sync_and_async() -> None:
         def _call_sync_http(v: KnownVerifier = kv_s, r: HttpRequest = req, c: bool = is_canceled) -> Any:
             if c:
                 cancel_ev = threading.Event()
-                cancel_ev.set()
                 with verification_budget(5.0, cancelled=cancel_ev):
+                    cancel_ev.set()
                     return v.verify_http_request(r)
             return v.verify_http_request(r)
 
@@ -972,8 +972,8 @@ async def test_all_57_vendored_conformance_vectors_sync_and_async() -> None:
         async def _call_async_http(v: KnownVerifier = kv_a, r: HttpRequest = req, c: bool = is_canceled) -> Any:
             if c:
                 cancel_ev = threading.Event()
-                cancel_ev.set()
                 with verification_budget(5.0, cancelled=cancel_ev):
+                    cancel_ev.set()
                     return await v.async_verify_http_request(r)
             return await v.async_verify_http_request(r)
 
