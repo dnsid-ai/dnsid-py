@@ -403,6 +403,125 @@
         "kind": "passthrough_validation_error",
         "observerCalls": 0
       }
+    },
+    {
+      "id": "domain-tls-error-optional",
+      "description": "TLSError MUST remain a hard error in OPTIONAL mode.",
+      "mode": "OPTIONAL",
+      "domain": "bad-tls.example.com",
+      "underlying": {
+        "kind": "verification_error",
+        "code": "TLSError",
+        "transient": false,
+        "message": "TLS certificate verification failed"
+      },
+      "expect": {
+        "kind": "passthrough_error",
+        "code": "TLSError",
+        "transient": false,
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "domain-fetch-policy-denied-optional",
+      "description": "FetchPolicyDenied MUST remain a hard error in OPTIONAL mode.",
+      "mode": "OPTIONAL",
+      "domain": "blocked.example.com",
+      "underlying": {
+        "kind": "verification_error",
+        "code": "FetchPolicyDenied",
+        "transient": false,
+        "message": "private IP fetch denied by policy"
+      },
+      "expect": {
+        "kind": "passthrough_error",
+        "code": "FetchPolicyDenied",
+        "transient": false,
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "domain-http-error-optional",
+      "description": "HTTPError (e.g. 503) MUST remain a hard error in OPTIONAL mode.",
+      "mode": "OPTIONAL",
+      "domain": "upstream-503.example.com",
+      "underlying": {
+        "kind": "verification_error",
+        "code": "HTTPError",
+        "httpStatus": 503,
+        "transient": true,
+        "message": "upstream HTTP 503"
+      },
+      "expect": {
+        "kind": "passthrough_error",
+        "code": "HTTPError",
+        "httpStatus": 503,
+        "transient": true,
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "domain-deadline-exceeded-optional",
+      "description": "Caller deadline expiration MUST remain a hard error in OPTIONAL mode and MUST NOT invoke onUnregistered.",
+      "mode": "OPTIONAL",
+      "domain": "slow.example.com",
+      "underlying": {
+        "kind": "deadline_exceeded",
+        "message": "verification deadline exceeded"
+      },
+      "expect": {
+        "kind": "passthrough_deadline_error",
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "domain-canceled-optional",
+      "description": "Caller cancellation MUST remain a hard error in OPTIONAL mode and MUST NOT invoke onUnregistered.",
+      "mode": "OPTIONAL",
+      "domain": "canceled.example.com",
+      "canceled": true,
+      "underlying": {
+        "kind": "canceled",
+        "message": "verification canceled"
+      },
+      "expect": {
+        "kind": "passthrough_canceled_error",
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "domain-hook-error-strict",
+      "description": "When onUnregistered throws/errors in STRICT mode, the hook error MUST propagate unchanged.",
+      "mode": "STRICT",
+      "domain": "hook-fail-strict.example.com",
+      "onUnregisteredError": true,
+      "underlying": {
+        "kind": "verification_error",
+        "code": "RecordNotFound",
+        "transient": false,
+        "message": "no _dnsid TXT record"
+      },
+      "expect": {
+        "kind": "passthrough_hook_error",
+        "observerCalls": 1
+      }
+    },
+    {
+      "id": "domain-hook-error-optional",
+      "description": "When onUnregistered throws/errors in OPTIONAL mode, the hook error MUST propagate unchanged rather than allowing the caller.",
+      "mode": "OPTIONAL",
+      "domain": "hook-fail-optional.example.com",
+      "onUnregisteredError": true,
+      "underlying": {
+        "kind": "verification_error",
+        "code": "RecordNotFound",
+        "transient": false,
+        "message": "no _dnsid TXT record"
+      },
+      "expect": {
+        "kind": "passthrough_hook_error",
+        "observerCalls": 1
+      }
     }
   ],
   "httpCases": [
@@ -667,6 +786,186 @@
         "status": "VERIFIED",
         "allowed": true,
         "observerCalls": 0
+      }
+    },
+    {
+      "id": "http-multi-signature-record-not-found-optional",
+      "description": "Multi-signature HTTP request whose verifier returns RecordNotFound MUST fail closed in OPTIONAL mode (never mask another candidate's hard error).",
+      "mode": "OPTIONAL",
+      "headers": {
+        "Signature": "sig1=:AAAA:, sig2=:BBBB:",
+        "Signature-Input": "sig1=(\"@method\");keyid=\"a.example.com#k1\";tag=\"dnsid-http-sig-v1\", sig2=(\"@method\");keyid=\"b.example.com#k2\";tag=\"dnsid-http-sig-v1\""
+      },
+      "underlying": {
+        "kind": "verification_error",
+        "code": "RecordNotFound",
+        "transient": false,
+        "message": "no _dnsid TXT record"
+      },
+      "expect": {
+        "kind": "passthrough_error",
+        "code": "RecordNotFound",
+        "transient": false,
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "http-multi-signature-record-not-found-strict",
+      "description": "Multi-signature HTTP request whose verifier returns RecordNotFound MUST propagate the underlying RecordNotFound error in STRICT mode (NOT UnregisteredError).",
+      "mode": "STRICT",
+      "headers": {
+        "Signature": "sig1=:AAAA:, sig2=:BBBB:",
+        "Signature-Input": "sig1=(\"@method\");keyid=\"a.example.com#k1\";tag=\"dnsid-http-sig-v1\", sig2=(\"@method\");keyid=\"b.example.com#k2\";tag=\"dnsid-http-sig-v1\""
+      },
+      "underlying": {
+        "kind": "verification_error",
+        "code": "RecordNotFound",
+        "transient": false,
+        "message": "no _dnsid TXT record"
+      },
+      "expect": {
+        "kind": "passthrough_error",
+        "code": "RecordNotFound",
+        "transient": false,
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "http-repeated-blank-case-variant-headers-optional",
+      "description": "Repeated case-variant OWS-only Signature and Signature-Input header lines are treated as unsigned.",
+      "mode": "OPTIONAL",
+      "headers": {},
+      "headerEntries": [
+        [
+          "Signature",
+          ""
+        ],
+        [
+          "signature",
+          " \t "
+        ],
+        [
+          "Signature-Input",
+          ""
+        ],
+        [
+          "signature-input",
+          "\t"
+        ]
+      ],
+      "underlying": {
+        "kind": "must_not_be_called"
+      },
+      "expect": {
+        "kind": "outcome",
+        "status": "UNREGISTERED",
+        "allowed": true,
+        "reason": "MISSING_HTTP_SIGNATURE",
+        "registrationUrl": "https://knownsystems.ai/register",
+        "observerCalls": 1
+      }
+    },
+    {
+      "id": "http-repeated-mixed-blank-and-value-partial-optional",
+      "description": "Repeated Signature headers with one blank and one non-blank value (without Signature-Input) MUST be treated as partial and fail closed in OPTIONAL mode.",
+      "mode": "OPTIONAL",
+      "headers": {},
+      "headerEntries": [
+        [
+          "Signature",
+          ""
+        ],
+        [
+          "Signature",
+          "sig1=:AAAA:"
+        ]
+      ],
+      "underlying": {
+        "kind": "verification_error",
+        "code": "SignatureInvalid",
+        "transient": false,
+        "message": "missing Signature-Input header"
+      },
+      "expect": {
+        "kind": "passthrough_error",
+        "code": "SignatureInvalid",
+        "transient": false,
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "http-ows-at-16kib-limit-optional",
+      "description": "Signature header of exactly 16384 SP bytes (16 KiB bound) with absent Signature-Input is treated as unsigned.",
+      "mode": "OPTIONAL",
+      "headers": {},
+      "headerRepeat": {
+        "Signature": {
+          "char": " ",
+          "count": 16384
+        }
+      },
+      "underlying": {
+        "kind": "must_not_be_called"
+      },
+      "expect": {
+        "kind": "outcome",
+        "status": "UNREGISTERED",
+        "allowed": true,
+        "reason": "MISSING_HTTP_SIGNATURE",
+        "registrationUrl": "https://knownsystems.ai/register",
+        "observerCalls": 1
+      }
+    },
+    {
+      "id": "http-ows-over-16kib-limit-optional",
+      "description": "Signature header of 16385 SP bytes (exceeding 16 KiB bound) MUST be treated as present (partial) and fail closed without scanning unbounded input.",
+      "mode": "OPTIONAL",
+      "headers": {},
+      "headerRepeat": {
+        "Signature": {
+          "char": " ",
+          "count": 16385
+        }
+      },
+      "underlying": {
+        "kind": "verification_error",
+        "code": "SignatureInvalid",
+        "transient": false,
+        "message": "header exceeds 16 KiB bound"
+      },
+      "expect": {
+        "kind": "passthrough_error",
+        "code": "SignatureInvalid",
+        "transient": false,
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "http-canceled-unsigned-optional",
+      "description": "Already-canceled invocation on an unsigned HTTP request MUST fail with cancellation/deadline error BEFORE the unsigned fast-path (never UNREGISTERED).",
+      "mode": "OPTIONAL",
+      "canceled": true,
+      "headers": {},
+      "underlying": {
+        "kind": "must_not_be_called"
+      },
+      "expect": {
+        "kind": "passthrough_canceled_error",
+        "observerCalls": 0
+      }
+    },
+    {
+      "id": "http-hook-error-optional",
+      "description": "When onUnregistered throws/errors on an unsigned HTTP request in OPTIONAL mode, the hook error MUST propagate unchanged rather than allowing the request.",
+      "mode": "OPTIONAL",
+      "onUnregisteredError": true,
+      "headers": {},
+      "underlying": {
+        "kind": "must_not_be_called"
+      },
+      "expect": {
+        "kind": "passthrough_hook_error",
+        "observerCalls": 1
       }
     }
   ],

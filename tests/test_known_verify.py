@@ -6,6 +6,7 @@ import asyncio
 import base64
 import datetime
 import json
+import os
 import pathlib
 import sys
 import threading
@@ -675,8 +676,9 @@ async def test_http_header_edge_cases_and_real_profiles() -> None:
 
 
 @pytest.mark.asyncio
-async def test_all_39_vendored_conformance_vectors_sync_and_async() -> None:
-    fixture = json.loads(VECTORS_PATH.read_text(encoding="utf-8"))
+async def test_all_54_vendored_conformance_vectors_sync_and_async() -> None:
+    vectors_path = pathlib.Path(os.environ.get("KNOWN_VERIFIER_VECTORS_PATH") or str(VECTORS_PATH))
+    fixture = json.loads(vectors_path.read_text(encoding="utf-8"))
     assert fixture["registrationUrl"] == REGISTRATION_URL
 
     code_map = {
@@ -692,8 +694,16 @@ async def test_all_39_vendored_conformance_vectors_sync_and_async() -> None:
         "KeyAgeExceeded": VerificationCode.KEY_AGE_EXCEEDED,
         "LogError": VerificationCode.LOG_ERROR,
         "CounterpartyNotAccepted": VerificationCode.COUNTERPARTY_NOT_ACCEPTED,
+        "TLSError": VerificationCode.TLS_ERROR,
+        "FetchPolicyDenied": VerificationCode.FETCH_POLICY_DENIED,
+        "HTTPError": VerificationCode.HTTP_ERROR,
     }
     mode_map = {"STRICT": GateMode.STRICT, "OPTIONAL": GateMode.OPTIONAL}
+
+    class _HookError(RuntimeError):
+        pass
+
+    hook_sentinel = _HookError("observer hook failed")
 
     def run_underlying(u: dict[str, Any]) -> VerifiedDomain:
         if u["kind"] == "verified":
@@ -706,11 +716,17 @@ async def test_all_39_vendored_conformance_vectors_sync_and_async() -> None:
                 kwargs["agent_state"] = AgentState(u["agentState"])
             if u.get("errorCategory"):
                 kwargs["category"] = LifecycleErrorCategory(u["errorCategory"])
+            if "httpStatus" in u:
+                kwargs["http_status"] = int(u["httpStatus"])
             raise VerificationError(code_map[u["code"]], u["message"], **kwargs)
         if u["kind"] == "argument_error":
             raise ArgumentError(u["message"])
         if u["kind"] == "validation_error":
             raise ValidationError(u["message"])
+        if u["kind"] == "deadline_exceeded":
+            raise VerificationError(VerificationCode.DEADLINE_EXCEEDED, u["message"], transient=True)
+        if u["kind"] == "canceled":
+            raise VerificationError(VerificationCode.DEADLINE_EXCEEDED, u["message"], transient=True)
         raise AssertionError(f"unhandled underlying kind: {u['kind']!r}")
 
     def assert_expectation(
@@ -760,12 +776,23 @@ async def test_all_39_vendored_conformance_vectors_sync_and_async() -> None:
                 assert exc_info.value.transient is exp["transient"]
             if "agentState" in exp:
                 assert exc_info.value.agent_state == AgentState(exp["agentState"])
+            if "httpStatus" in exp:
+                assert exc_info.value.http_status == int(exp["httpStatus"])
         elif kind == "passthrough_argument_error":
             with pytest.raises(ArgumentError):
                 call_sync_or_res()
         elif kind == "passthrough_validation_error":
             with pytest.raises(ValidationError):
                 call_sync_or_res()
+        elif kind in ("passthrough_deadline_error", "passthrough_canceled_error"):
+            with pytest.raises(VerificationError) as exc_info:
+                call_sync_or_res()
+            assert not isinstance(exc_info.value, UnregisteredError)
+            assert exc_info.value.code == VerificationCode.DEADLINE_EXCEEDED
+        elif kind == "passthrough_hook_error":
+            with pytest.raises(_HookError) as exc_info:
+                call_sync_or_res()
+            assert exc_info.value is hook_sentinel
         else:
             raise AssertionError(f"unhandled expect.kind: {kind!r}")
 
@@ -797,40 +824,81 @@ async def test_all_39_vendored_conformance_vectors_sync_and_async() -> None:
                 assert exc_info.value.transient is exp["transient"]
             if "agentState" in exp:
                 assert exc_info.value.agent_state == AgentState(exp["agentState"])
+            if "httpStatus" in exp:
+                assert exc_info.value.http_status == int(exp["httpStatus"])
         elif kind == "passthrough_argument_error":
             with pytest.raises(ArgumentError):
                 await call_async()
         elif kind == "passthrough_validation_error":
             with pytest.raises(ValidationError):
                 await call_async()
+        elif kind in ("passthrough_deadline_error", "passthrough_canceled_error"):
+            with pytest.raises(VerificationError) as exc_info:
+                await call_async()
+            assert not isinstance(exc_info.value, UnregisteredError)
+            assert exc_info.value.code == VerificationCode.DEADLINE_EXCEEDED
+        elif kind == "passthrough_hook_error":
+            with pytest.raises(_HookError) as exc_info:
+                await call_async()
+            assert exc_info.value is hook_sentinel
         else:
             raise AssertionError(f"unhandled expect.kind: {kind!r}")
 
+    def _make_observer(events: list[UnregisteredEvent], should_fail: bool) -> Any:
+        def _obs(ev: UnregisteredEvent) -> None:
+            events.append(ev)
+            if should_fail:
+                raise hook_sentinel
+
+        return _obs
+
     for tc in fixture["domainCases"]:
         mode = mode_map[tc["mode"]]
+        should_fail_hook = bool(tc.get("onUnregisteredError"))
+        is_canceled = bool(tc.get("canceled"))
+
         # Sync
         sync_events: list[UnregisteredEvent] = []
         kv_s = KnownVerifier(
             _StubResolver(lambda _d, _p, u=tc["underlying"]: run_underlying(u)),
             mode=mode,
-            on_unregistered=sync_events.append,
+            on_unregistered=_make_observer(sync_events, should_fail_hook),
         )
-        assert_expectation(lambda: kv_s.verify_domain(tc["domain"]), tc["expect"], sync_events, mode)
+
+        def _call_sync_domain(v: KnownVerifier = kv_s, dom: str = tc["domain"], c: bool = is_canceled) -> Any:
+            if c:
+                cancel_ev = threading.Event()
+                cancel_ev.set()
+                with verification_budget(5.0, cancelled=cancel_ev):
+                    return v.verify_domain(dom)
+            return v.verify_domain(dom)
+
+        assert_expectation(_call_sync_domain, tc["expect"], sync_events, mode)
         assert len(sync_events) == tc["expect"]["observerCalls"], tc["id"]
+
         # Async
         async_events: list[UnregisteredEvent] = []
         kv_a = KnownVerifier(
             _StubResolver(lambda _d, _p, u=tc["underlying"]: run_underlying(u)),
             mode=mode,
-            on_unregistered=async_events.append,
+            on_unregistered=_make_observer(async_events, should_fail_hook),
         )
-        await assert_expectation_async(
-            lambda: kv_a.async_verify_domain(tc["domain"]), tc["expect"], async_events, mode
-        )
+
+        async def _call_async_domain(v: KnownVerifier = kv_a, dom: str = tc["domain"], c: bool = is_canceled) -> Any:
+            if c:
+                cancel_ev = threading.Event()
+                cancel_ev.set()
+                with verification_budget(5.0, cancelled=cancel_ev):
+                    return await v.async_verify_domain(dom)
+            return await v.async_verify_domain(dom)
+
+        await assert_expectation_async(_call_async_domain, tc["expect"], async_events, mode)
         assert len(async_events) == tc["expect"]["observerCalls"], tc["id"]
 
     for tc in fixture["httpCases"]:
         mode = mode_map[tc["mode"]]
+        should_fail_hook = bool(tc.get("onUnregisteredError"))
+        is_canceled = bool(tc.get("canceled"))
 
         def _make_http(u: dict[str, Any], cid: str) -> _StubHttpVerifier:
             def _fn(*_args: Any) -> VerifiedDomain:
@@ -840,7 +908,14 @@ async def test_all_39_vendored_conformance_vectors_sync_and_async() -> None:
 
             return _StubHttpVerifier(_fn)
 
-        req = HttpRequest(method="GET", url="https://partner.example/data", headers=tc["headers"])
+        if tc.get("headerEntries"):
+            raw_headers: Any = [(k, v) for k, v in tc["headerEntries"]]
+        else:
+            raw_headers = dict(tc.get("headers") or {})
+            for k, spec in (tc.get("headerRepeat") or {}).items():
+                raw_headers[k] = spec["char"] * spec["count"]
+        req = HttpRequest(method="GET", url="https://partner.example/data", headers=raw_headers)
+
         # Sync
         sync_events = []
         h_s = _make_http(tc["underlying"], tc["id"])
@@ -848,9 +923,18 @@ async def test_all_39_vendored_conformance_vectors_sync_and_async() -> None:
             _StubResolver(lambda _d, _p: _fake_verified()),
             mode=mode,
             http_verifier=h_s,
-            on_unregistered=sync_events.append,
+            on_unregistered=_make_observer(sync_events, should_fail_hook),
         )
-        assert_expectation(lambda: kv_s.verify_http_request(req), tc["expect"], sync_events, mode)
+
+        def _call_sync_http(v: KnownVerifier = kv_s, r: HttpRequest = req, c: bool = is_canceled) -> Any:
+            if c:
+                cancel_ev = threading.Event()
+                cancel_ev.set()
+                with verification_budget(5.0, cancelled=cancel_ev):
+                    return v.verify_http_request(r)
+            return v.verify_http_request(r)
+
+        assert_expectation(_call_sync_http, tc["expect"], sync_events, mode)
         if tc["underlying"]["kind"] == "must_not_be_called":
             assert h_s.calls == 0
         assert len(sync_events) == tc["expect"]["observerCalls"], tc["id"]
@@ -862,11 +946,18 @@ async def test_all_39_vendored_conformance_vectors_sync_and_async() -> None:
             _StubResolver(lambda _d, _p: _fake_verified()),
             mode=mode,
             http_verifier=h_a,
-            on_unregistered=async_events.append,
+            on_unregistered=_make_observer(async_events, should_fail_hook),
         )
-        await assert_expectation_async(
-            lambda: kv_a.async_verify_http_request(req), tc["expect"], async_events, mode
-        )
+
+        async def _call_async_http(v: KnownVerifier = kv_a, r: HttpRequest = req, c: bool = is_canceled) -> Any:
+            if c:
+                cancel_ev = threading.Event()
+                cancel_ev.set()
+                with verification_budget(5.0, cancelled=cancel_ev):
+                    return await v.async_verify_http_request(r)
+            return await v.async_verify_http_request(r)
+
+        await assert_expectation_async(_call_async_http, tc["expect"], async_events, mode)
         if tc["underlying"]["kind"] == "must_not_be_called":
             assert h_a.calls == 0
         assert len(async_events) == tc["expect"]["observerCalls"], tc["id"]
