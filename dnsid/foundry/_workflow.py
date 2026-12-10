@@ -204,15 +204,6 @@ def create(
                         operation["domain"] = response.domain
                     if operation.get("domain"):
                         operation["phase"] = "identity-known"
-                    if response.challenge_transcript is not None:
-                        if response.challenge_transcript.org_id != org:
-                            raise _BindingMismatch("Live challenge belongs to another organization")
-                        operation["proof"] = {
-                            "challenge": response.challenge,
-                            "challengeMessage": response.challenge_message,
-                            "submissionState": "prepared",
-                        }
-                        operation["phase"] = "proof-pending"
                     facade.save(key, operation)
                     _registry_outcome(operation)
                     if not operation.get("domain"):
