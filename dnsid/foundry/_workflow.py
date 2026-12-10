@@ -34,6 +34,7 @@ from ..c2sp_tlog.managed_issuance import (
 from ..config_loading import (
     FoundryConfig,
     LoadedConfig,
+    LogTrust,
     _has_trust,
     _log_registry_from_trust,
     _operational_key_provider,
@@ -127,6 +128,13 @@ def create(
     An explicit config is already composed: this function does not reread environment
     variables to override it. File/code callers supply credentials separately.
     Dependencies are injected through the same path as the one-argument facade.
+    When neither ``config.log_trust`` nor ``deps.log_registry`` is supplied,
+    ``log_trust`` defaults to ``LogTrust(managed=True)`` (the embedded managed
+    verification catalog) and persists ``{"managed": true}`` in the recovery
+    document. Explicit valid ``log_trust`` selections are preserved unchanged,
+    explicit invalid values raise ``ArgumentError``, and an injected
+    ``deps.log_registry`` takes precedence without inspecting or persisting
+    ``log_trust``.
     """
     validate_name(name)
     facade: _Foundry | None = None
@@ -627,10 +635,10 @@ class _Foundry:
             if self._provider is None:
                 raise KeyMissing("configure an existing signing key or inject a key provider")
         if self.deps.log_registry is None:
+            if not isinstance(self.config.log_trust, LogTrust):
+                raise ArgumentError("config.log_trust must be a LogTrust")
             if not _has_trust(self.config.log_trust):
-                raise ArgumentError(
-                    "Foundry create requires explicit log_trust or deps.log_registry"
-                )
+                self.config.log_trust = LogTrust(managed=True)
             self._owned_log_registry = _log_registry_from_trust(
                 self.config.log_trust,
                 self.config.dnsid.transport,
@@ -720,7 +728,7 @@ class _Foundry:
         # Operations started before the catalog change stored a single profile.
         if isinstance(saved, dict) and set(saved) == {"profile"}:
             saved = {"profiles": [saved["profile"]]}
-        if "logTrust" in operation and trust and saved != trust:
+        if trust and saved != trust:
             raise _BindingMismatch("configured log trust differs from the saved operation")
 
     def open_provider(self, operation: dict[str, Any]) -> None:
@@ -1081,10 +1089,12 @@ class _Foundry:
             raise UnsupportedContract("public protocol status is not ACTIVE")
 
     def close(self) -> None:
-        if self._owned_registry and self._registry is not None:
-            self._registry.close()
-        if self._owned_log_registry is not None:
-            self._owned_log_registry.close()
+        try:
+            if self._owned_registry and self._registry is not None:
+                self._registry.close()
+        finally:
+            if self._owned_log_registry is not None:
+                self._owned_log_registry.close()
 
 
 def _live_key(key: JWK) -> dict[str, Any]:

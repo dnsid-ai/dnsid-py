@@ -205,6 +205,13 @@ def test_omitted_freshness_keeps_non_revocation_fail_closed() -> None:
         C2spTlogVerificationOptions(policy_url="http://policy.example/policy"),
         C2spTlogVerificationOptions(policy_url="https://user@policy.example/policy"),
         C2spTlogVerificationOptions(policy_url="https://policy.example/policy#x"),
+        C2spTlogVerificationOptions(policy_url="https://policy.example/policy#"),
+        C2spTlogVerificationOptions(policy_url=" https://policy.example/policy "),
+        C2spTlogVerificationOptions(policy_url="https://policy.example/policy\n"),
+        C2spTlogVerificationOptions(policy_url="https://policy.example/policy\x7f"),
+        C2spTlogVerificationOptions(policy_url=""),
+        C2spTlogVerificationOptions(policy_url="   "),
+        C2spTlogVerificationOptions(policy_url=123),  # type: ignore[arg-type]
         C2spTlogVerificationOptions(
             policy_document=_policy_document(), max_policy_bytes=0
         ),
@@ -255,6 +262,66 @@ def test_factory_rejects_invalid_configuration(
 ) -> None:
     with pytest.raises(ArgumentError):
         create_c2sp_tlog_verification_registry(options)
+
+
+def test_factory_closes_owned_fetcher_on_policy_failure() -> None:
+    created = 0
+    closed = 0
+
+    class TrackingFetcher(SafeC2spResourceFetcher):
+        def __init__(self, **kwargs: object) -> None:
+            nonlocal created
+            created += 1
+            super().__init__(**kwargs)  # type: ignore[arg-type]
+
+        def close(self) -> None:
+            nonlocal closed
+            closed += 1
+            super().close()
+
+    with patch("dnsid.c2sp_tlog.verification_registry.SafeC2spResourceFetcher", TrackingFetcher):
+        # Invalid policy_url fails before creating any fetcher.
+        for bad_url in (
+            "http://policy.example/p",
+            " https://policy.example/p ",
+            "https://policy.example/p#",
+            "https://policy.example/p\n",
+        ):
+            with pytest.raises(ArgumentError):
+                create_c2sp_tlog_verification_registry(
+                    C2spTlogVerificationOptions(policy_url=bad_url)
+                )
+        assert (created, closed) == (0, 0)
+
+        # Invalid policy_document type fails before creating any fetcher.
+        with pytest.raises(ArgumentError):
+            create_c2sp_tlog_verification_registry(
+                C2spTlogVerificationOptions(policy_document="bad")  # type: ignore[arg-type]
+            )
+        assert (created, closed) == (0, 0)
+
+        # Decode and parse failures close the owned fetcher.
+        for bad_document in (b"\xff\xfe", b"not a valid policy"):
+            with pytest.raises(C2spTlogVerificationError):
+                create_c2sp_tlog_verification_registry(
+                    C2spTlogVerificationOptions(policy_document=bad_document)
+                )
+        assert created == 2
+        assert closed == created
+
+        # Fetch failures close the owned fetcher.
+        with (
+            patch(
+                "dnsid.c2sp_tlog.verification_registry.fetch_bounded_bytes",
+                side_effect=C2spTlogTransportError("fetch failed", transient=True),
+            ),
+            pytest.raises(C2spTlogTransportError, match="fetch failed"),
+        ):
+            create_c2sp_tlog_verification_registry(
+                C2spTlogVerificationOptions(policy_url="https://policy.example/dnsid-policy")
+            )
+        assert created == 3
+        assert closed == created
 
 
 @pytest.mark.parametrize("field", list(C2spResourceFetchGuarantees.__dataclass_fields__))
