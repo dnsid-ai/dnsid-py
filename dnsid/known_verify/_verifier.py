@@ -297,33 +297,33 @@ def _has_non_blank_header(req: HttpRequest, name: str) -> bool:
 def _inspect_signature_input_for_unregistered(req: HttpRequest) -> tuple[str | None, bool]:
     """Inspect ``Signature-Input`` after ``RECORD_NOT_FOUND``.
 
-    Returns ``(subject, single_candidate)``. When ``Signature-Input`` contains
-    more than one signature member, returns ``(None, False)`` so another
-    candidate's forged, revoked, or DNSSEC error cannot be masked into an
-    ``OPTIONAL``-mode allow.
+    Returns ``(subject, single_candidate)``. Only a confirmed single valid
+    RFC 8941 signature member within the 16 KiB inspection bound returns
+    ``single_candidate=True``. Missing, oversized (> 16 KiB), unparseable, or
+    multi-signature ``Signature-Input`` headers return ``(None, False)`` so
+    another candidate's forged, revoked, or DNSSEC error cannot be masked into
+    an ``OPTIONAL``-mode allow.
     """
     raw_values = _iter_matching_header_values(req, "signature-input")
     if raw_values is not None:
         parts = [v for v in raw_values if isinstance(v, str) and not _is_ows_blank(v)]
         if not parts:
-            return None, True
+            return None, False
         raw = ", ".join(parts)
     else:
         header_val = req.get_header("signature-input")
         if not isinstance(header_val, str) or not header_val:
-            return None, True
+            return None, False
         raw = header_val
 
     if len(raw) > _MAX_HEADER_INSPECT_BYTES:
-        return None, True
+        return None, False
     try:
         inputs = SignatureParams.parse_dictionary(raw)
     except Exception:
-        return None, True
-    if len(inputs) > 1:
         return None, False
     if len(inputs) != 1:
-        return None, True
+        return None, False
     params = next(iter(inputs.values()))
     if not params.key_id:
         return None, True

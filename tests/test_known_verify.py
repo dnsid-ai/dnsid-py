@@ -8,6 +8,7 @@ import datetime
 import json
 import os
 import pathlib
+import subprocess
 import sys
 import threading
 import time
@@ -294,11 +295,23 @@ def test_core_package_does_not_reexport_or_import_known_verify() -> None:
         "KnownVerifier",
         "create_known_verifier",
     }
-    # Confirm leaf verify-only module pulls no foundry or KMS modules.
-    loaded_by_kv = set(sys.modules)
-    for forbidden in ("dnsid.foundry", "boto3", "google.cloud.kms"):
-        assert forbidden not in kv_mod.__dict__
-        _ = loaded_by_kv
+    # Confirm leaf verify-only module pulls no foundry or cloud KMS modules in a fresh interpreter.
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, dnsid.known_verify; "
+                "forbidden = ('dnsid.foundry', 'boto3', 'botocore', 'google.cloud'); "
+                "leaked = [m for m in sys.modules if any(m == f or m.startswith(f + '.') for f in forbidden)]; "
+                "assert not leaked, f'unexpected modules loaded: {leaked}'"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"import isolation failed: {proc.stderr}"
 
 
 def test_constructor_validation_async_hook_rejection_and_config_snapshot() -> None:
@@ -473,15 +486,15 @@ async def test_verify_domain_sync_async_peer_cert_hook_errors_and_budget() -> No
         async def async_verify_domain(self, _d: str, *, peer_cert: Any = None) -> VerifiedDomain:
             raise asyncio.CancelledError()
 
-    cancel_hooks = 0
+    cancel_events: list[UnregisteredEvent] = []
     kv_cancel = create_known_verifier(
         _CancellableAsyncResolver(),
         mode=GateMode.OPTIONAL,
-        on_unregistered=lambda _ev: None,
+        on_unregistered=cancel_events.append,
     )
     with pytest.raises(asyncio.CancelledError):
         await kv_cancel.async_verify_domain("cancel.example.com")
-    assert cancel_hooks == 0
+    assert cancel_events == []
 
 
 @pytest.mark.asyncio
@@ -635,25 +648,27 @@ async def test_http_header_edge_cases_and_real_profiles() -> None:
         assert res.subject == "newagent.example.com"
         assert res.registration_url == REGISTRATION_URL
 
-    # Multi-signature request combining forged registered sig + unregistered sig MUST fail closed.
+    # Multi-signature request combining forged registered sig + unregistered sig MUST fail closed,
+    # including when Signature-Input is padded past 16 KiB (still under http_signatures' 64 KiB cap).
     now = int(time.time())
-    multi_req = HttpRequest(
-        method="GET",
-        url="https://partner.example/api",
-        headers={
-            "Signature": (
-                "sig1=:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==:, "
-                "sig2=:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB==:"
-            ),
-            "Signature-Input": (
-                f'sig1=("@method" "@authority" "@target-uri");created={now};keyid="{domain}#ku-1";alg="ed25519";tag="dnsid-http-sig-v1", '
-                f'sig2=("@method" "@authority" "@target-uri");created={now};keyid="newagent.example.com#ku-1";alg="ed25519";tag="dnsid-http-sig-v1"'
-            ),
-        },
-    )
-    with pytest.raises(VerificationError) as multi_exc:
-        kv_http.verify_http_request(multi_req)
-    assert not isinstance(multi_exc.value, UnregisteredError)
+    for extra_param in ("", f';nonce="{"a" * 16500}"'):
+        multi_req = HttpRequest(
+            method="GET",
+            url="https://partner.example/api",
+            headers={
+                "Signature": (
+                    "sig1=:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==:, "
+                    "sig2=:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB==:"
+                ),
+                "Signature-Input": (
+                    f'sig1=("@method" "@authority" "@target-uri");created={now};keyid="{domain}#ku-1";alg="ed25519";tag="dnsid-http-sig-v1", '
+                    f'sig2=("@method" "@authority" "@target-uri");created={now};keyid="newagent.example.com#ku-1";alg="ed25519";tag="dnsid-http-sig-v1"{extra_param}'
+                ),
+            },
+        )
+        with pytest.raises(VerificationError) as multi_exc:
+            kv_http.verify_http_request(multi_req)
+        assert not isinstance(multi_exc.value, UnregisteredError)
 
     # Multi-'#' keyid omits subject cleanly (uses parse_key_id).
     rnf_http = _StubHttpVerifier(
@@ -676,7 +691,7 @@ async def test_http_header_edge_cases_and_real_profiles() -> None:
 
 
 @pytest.mark.asyncio
-async def test_all_54_vendored_conformance_vectors_sync_and_async() -> None:
+async def test_all_57_vendored_conformance_vectors_sync_and_async() -> None:
     vectors_path = pathlib.Path(os.environ.get("KNOWN_VERIFIER_VECTORS_PATH") or str(VECTORS_PATH))
     fixture = json.loads(vectors_path.read_text(encoding="utf-8"))
     assert fixture["registrationUrl"] == REGISTRATION_URL
@@ -698,7 +713,6 @@ async def test_all_54_vendored_conformance_vectors_sync_and_async() -> None:
         "FetchPolicyDenied": VerificationCode.FETCH_POLICY_DENIED,
         "HTTPError": VerificationCode.HTTP_ERROR,
     }
-    mode_map = {"STRICT": GateMode.STRICT, "OPTIONAL": GateMode.OPTIONAL}
 
     class _HookError(RuntimeError):
         pass
@@ -776,6 +790,8 @@ async def test_all_54_vendored_conformance_vectors_sync_and_async() -> None:
                 assert exc_info.value.transient is exp["transient"]
             if "agentState" in exp:
                 assert exc_info.value.agent_state == AgentState(exp["agentState"])
+            if "errorCategory" in exp:
+                assert exc_info.value.category == LifecycleErrorCategory(exp["errorCategory"])
             if "httpStatus" in exp:
                 assert exc_info.value.http_status == int(exp["httpStatus"])
         elif kind == "passthrough_argument_error":
@@ -824,6 +840,8 @@ async def test_all_54_vendored_conformance_vectors_sync_and_async() -> None:
                 assert exc_info.value.transient is exp["transient"]
             if "agentState" in exp:
                 assert exc_info.value.agent_state == AgentState(exp["agentState"])
+            if "errorCategory" in exp:
+                assert exc_info.value.category == LifecycleErrorCategory(exp["errorCategory"])
             if "httpStatus" in exp:
                 assert exc_info.value.http_status == int(exp["httpStatus"])
         elif kind == "passthrough_argument_error":
@@ -853,7 +871,8 @@ async def test_all_54_vendored_conformance_vectors_sync_and_async() -> None:
         return _obs
 
     for tc in fixture["domainCases"]:
-        mode = mode_map[tc["mode"]]
+        raw_mode = tc["mode"]
+        want_mode = GateMode(raw_mode)
         should_fail_hook = bool(tc.get("onUnregisteredError"))
         is_canceled = bool(tc.get("canceled"))
 
@@ -861,7 +880,7 @@ async def test_all_54_vendored_conformance_vectors_sync_and_async() -> None:
         sync_events: list[UnregisteredEvent] = []
         kv_s = KnownVerifier(
             _StubResolver(lambda _d, _p, u=tc["underlying"]: run_underlying(u)),
-            mode=mode,
+            mode=raw_mode,
             on_unregistered=_make_observer(sync_events, should_fail_hook),
         )
 
@@ -873,14 +892,14 @@ async def test_all_54_vendored_conformance_vectors_sync_and_async() -> None:
                     return v.verify_domain(dom)
             return v.verify_domain(dom)
 
-        assert_expectation(_call_sync_domain, tc["expect"], sync_events, mode)
+        assert_expectation(_call_sync_domain, tc["expect"], sync_events, want_mode)
         assert len(sync_events) == tc["expect"]["observerCalls"], tc["id"]
 
         # Async
         async_events: list[UnregisteredEvent] = []
         kv_a = KnownVerifier(
             _StubResolver(lambda _d, _p, u=tc["underlying"]: run_underlying(u)),
-            mode=mode,
+            mode=raw_mode,
             on_unregistered=_make_observer(async_events, should_fail_hook),
         )
 
@@ -892,11 +911,12 @@ async def test_all_54_vendored_conformance_vectors_sync_and_async() -> None:
                     return await v.async_verify_domain(dom)
             return await v.async_verify_domain(dom)
 
-        await assert_expectation_async(_call_async_domain, tc["expect"], async_events, mode)
+        await assert_expectation_async(_call_async_domain, tc["expect"], async_events, want_mode)
         assert len(async_events) == tc["expect"]["observerCalls"], tc["id"]
 
     for tc in fixture["httpCases"]:
-        mode = mode_map[tc["mode"]]
+        raw_mode = tc["mode"]
+        want_mode = GateMode(raw_mode)
         should_fail_hook = bool(tc.get("onUnregisteredError"))
         is_canceled = bool(tc.get("canceled"))
 
@@ -913,7 +933,7 @@ async def test_all_54_vendored_conformance_vectors_sync_and_async() -> None:
         else:
             raw_headers = dict(tc.get("headers") or {})
             for k, spec in (tc.get("headerRepeat") or {}).items():
-                raw_headers[k] = spec["char"] * spec["count"]
+                raw_headers[k] = f"{spec.get('prefix', '')}{spec['char'] * spec['count']}{spec.get('suffix', '')}"
         req = HttpRequest(method="GET", url="https://partner.example/data", headers=raw_headers)
 
         # Sync
@@ -921,7 +941,7 @@ async def test_all_54_vendored_conformance_vectors_sync_and_async() -> None:
         h_s = _make_http(tc["underlying"], tc["id"])
         kv_s = KnownVerifier(
             _StubResolver(lambda _d, _p: _fake_verified()),
-            mode=mode,
+            mode=raw_mode,
             http_verifier=h_s,
             on_unregistered=_make_observer(sync_events, should_fail_hook),
         )
@@ -934,7 +954,7 @@ async def test_all_54_vendored_conformance_vectors_sync_and_async() -> None:
                     return v.verify_http_request(r)
             return v.verify_http_request(r)
 
-        assert_expectation(_call_sync_http, tc["expect"], sync_events, mode)
+        assert_expectation(_call_sync_http, tc["expect"], sync_events, want_mode)
         if tc["underlying"]["kind"] == "must_not_be_called":
             assert h_s.calls == 0
         assert len(sync_events) == tc["expect"]["observerCalls"], tc["id"]
@@ -944,7 +964,7 @@ async def test_all_54_vendored_conformance_vectors_sync_and_async() -> None:
         h_a = _make_http(tc["underlying"], tc["id"])
         kv_a = KnownVerifier(
             _StubResolver(lambda _d, _p: _fake_verified()),
-            mode=mode,
+            mode=raw_mode,
             http_verifier=h_a,
             on_unregistered=_make_observer(async_events, should_fail_hook),
         )
@@ -957,19 +977,20 @@ async def test_all_54_vendored_conformance_vectors_sync_and_async() -> None:
                     return await v.async_verify_http_request(r)
             return await v.async_verify_http_request(r)
 
-        await assert_expectation_async(_call_async_http, tc["expect"], async_events, mode)
+        await assert_expectation_async(_call_async_http, tc["expect"], async_events, want_mode)
         if tc["underlying"]["kind"] == "must_not_be_called":
             assert h_a.calls == 0
         assert len(async_events) == tc["expect"]["observerCalls"], tc["id"]
 
     for seq in fixture["sequenceCases"]:
-        mode = mode_map[seq["mode"]]
+        raw_mode = seq["mode"]
+        want_mode = GateMode(raw_mode)
         for is_async in (False, True):
             idx = 0
             seq_events: list[UnregisteredEvent] = []
             kv = KnownVerifier(
                 _StubResolver(lambda _d, _p: run_underlying(seq["steps"][idx]["underlying"])),
-                mode=mode,
+                mode=raw_mode,
                 on_unregistered=seq_events.append,
             )
             for i, step in enumerate(seq["steps"]):
@@ -980,21 +1001,21 @@ async def test_all_54_vendored_conformance_vectors_sync_and_async() -> None:
                         lambda: kv.async_verify_domain(seq["domain"]),
                         step["expect"],
                         seq_events,
-                        mode,
+                        want_mode,
                     )
                 else:
                     assert_expectation(
                         lambda: kv.verify_domain(seq["domain"]),
                         step["expect"],
                         seq_events,
-                        mode,
+                        want_mode,
                     )
                 assert len(seq_events) - before == step["expect"]["observerCallsDelta"]
                 assert len(seq_events) == step["expect"]["observerCallsTotal"]
 
     for ctor in fixture["constructorCases"]:
         assert ctor["expect"]["kind"] == "argument_error"
-        raw_mode = mode_map.get(ctor["mode"], ctor["mode"])
+        raw_mode = ctor["mode"]
         resolver = _StubResolver(lambda _d, _p: _fake_verified()) if ctor["resolverPresent"] else None
         if ctor.get("operation") == "verify_http_request":
             kv = KnownVerifier(resolver, mode=raw_mode)  # type: ignore[arg-type]
