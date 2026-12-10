@@ -34,6 +34,7 @@ from ..c2sp_tlog.managed_issuance import (
 from ..config_loading import (
     FoundryConfig,
     LoadedConfig,
+    LogTrust,
     _has_trust,
     _log_registry_from_trust,
     _operational_key_provider,
@@ -637,9 +638,7 @@ class _Foundry:
                 raise KeyMissing("configure an existing signing key or inject a key provider")
         if self.deps.log_registry is None:
             if not _has_trust(self.config.log_trust):
-                raise ArgumentError(
-                    "Foundry create requires explicit log_trust or deps.log_registry"
-                )
+                self.config.log_trust = LogTrust(managed=True)
             self._owned_log_registry = _log_registry_from_trust(
                 self.config.log_trust,
                 self.config.dnsid.transport,

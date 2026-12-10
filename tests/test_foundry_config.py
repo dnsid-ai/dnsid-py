@@ -21,7 +21,7 @@ from dnsid import (
     merge_loaded_config,
 )
 from dnsid.exceptions import ArgumentError
-from dnsid.foundry import KeyMissing, create
+from dnsid.foundry import FoundryError, KeyMissing, create
 from dnsid.foundry import UnsupportedRegistry as FoundryUnsupportedRegistry
 from tests.test_foundry import DOMAIN, GI, ORG, FoundryServer
 
@@ -231,3 +231,78 @@ def test_managed_log_fetcher_uses_effective_transport_and_is_owned():
     assert fetcher._transport_config == transport
     assert fetcher in registry._owned_resources
     registry.close()
+
+
+def test_default_managed_log_trust_when_omitted(tmp_path):
+    from dnsid.foundry import FileFoundryStore
+
+    key = LocalKeyProvider.generate()
+    server = FoundryServer(key)
+    store = FileFoundryStore(tmp_path / "state")
+
+    # Omitting log_trust and deps.log_registry defaults to managed log trust,
+    # persists {"managed": True}, and uses the embedded verification catalog
+    # (which rejects the test fixture's untrusted log stream before submission).
+    with create(
+        "default-trust",
+        config=LoadedConfig(registry=RegistryConfig(server._base_url)),
+        key_provider=key,
+        registry_client=server,
+        store=store,
+    ) as identity:
+        assert identity.domain == DOMAIN
+        with store.lock((server._base_url, ORG, "default-trust")):
+            document = store.load((server._base_url, ORG, "default-trust"))
+        assert document["logTrust"] == {"managed": True}
+        with pytest.raises(FoundryError):
+            identity.active()
+        assert not server.submitted
+
+    # Reopening with omitted log_trust or explicit LogTrust(managed=True) matches saved binding.
+    for reopen_trust in (LogTrust(), LogTrust(managed=True)):
+        with create(
+            "default-trust",
+            config=LoadedConfig(registry=RegistryConfig(server._base_url), log_trust=reopen_trust),
+            key_provider=key,
+            registry_client=server,
+            store=store,
+        ) as reopened:
+            assert reopened.domain == DOMAIN
+
+    # Reopening with a conflicting explicit trust fails binding verification offline.
+    from tests.test_c2sp_verification_registry import _policy_document
+
+    with pytest.raises(FoundryError, match="log trust differs"):
+        create(
+            "default-trust",
+            config=LoadedConfig(
+                registry=RegistryConfig(server._base_url),
+                log_trust=LogTrust(policy_document=_policy_document()),
+            ),
+            key_provider=key,
+            registry_client=server,
+            store=store,
+        )
+
+
+@pytest.mark.parametrize(
+    "bad_trust",
+    [
+        LogTrust(managed=False),
+        LogTrust(managed=True, policy_url="https://policy.example/conflict"),
+    ],
+)
+def test_explicit_invalid_log_trust_still_rejected(tmp_path, bad_trust):
+    from dnsid.foundry import FileFoundryStore
+
+    key = LocalKeyProvider.generate()
+    server = FoundryServer(key)
+    with pytest.raises(ArgumentError):
+        create(
+            "bad-trust",
+            config=LoadedConfig(registry=RegistryConfig(server._base_url), log_trust=bad_trust),
+            key_provider=key,
+            registry_client=server,
+            store=FileFoundryStore(tmp_path / "state"),
+        )
+    assert not server.created
