@@ -201,3 +201,12 @@ class TestSignatureParams:
         vs = params.value_string()
         assert not vs.startswith("sig1=")
         assert vs.startswith('("@method")')
+
+
+def test_normalize_fqdn_and_parse_key_id_publicly_exported():
+    import dnsid
+
+    assert "normalize_fqdn" in dnsid.__all__
+    assert "parse_key_id" in dnsid.__all__
+    assert dnsid.normalize_fqdn("Agent.Example.COM.") == "agent.example.com"
+    assert dnsid.parse_key_id("Agent.Example.COM.#k1") == ("agent.example.com", "k1")

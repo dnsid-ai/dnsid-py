@@ -160,6 +160,8 @@ PAGES: list[dict] = [
             "IdentityManagerDependencies",
             "verification_budget",
             "remaining_seconds",
+            "normalize_fqdn",
+            "parse_key_id",
             "KeyRotationPersistenceHook",
             "ApplicationSigningPauseHook",
             "ManagedKeyRotationSubmissionError",

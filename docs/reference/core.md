@@ -665,6 +665,41 @@ remaining_seconds(maximum: float = 30.0) -> float
 
 Return a child timeout without restarting the invocation's clock.
 
+## `normalize_fqdn`
+
+```python
+from dnsid import normalize_fqdn
+```
+
+```python
+normalize_fqdn(name: str, agent_fqdn: bool = False) -> str
+```
+
+Normalize a domain name to lowercase IDNA A-label form, no trailing dot.
+
+Steps per spec §4.1:
+  1. Strip exactly one trailing root dot.
+  2. Split into labels; IDNA-encode each U-label to A-label punycode via idna library.
+  3. Validate label lengths (max 63 octets each) and total length (max 253 octets).
+  4. When agent_fqdn=True, enforce the DNSid 246-octet agent FQDN limit.
+
+Raises ValidationError on empty input, empty labels, or length violations.
+
+## `parse_key_id`
+
+```python
+from dnsid import parse_key_id
+```
+
+```python
+parse_key_id(key_id: str) -> tuple[str, str]
+```
+
+Split a compound key ID '{domain}#{kid}' into (normalized_domain, kid).
+
+Splits on the first '#'. Raises ArgumentError if either side is empty or
+if the kid side contains another '#'.
+
 ## `KeyRotationPersistenceHook`
 
 ```python
