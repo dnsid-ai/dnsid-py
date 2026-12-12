@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   python:
-    uses: dnsid-ai/github-actions/.github/workflows/security-python.yml@b4d14ab990cee173375c13f9b0ba24105ac0b778 # v1.4.0
+    uses: dnsid-ai/github-actions/.github/workflows/security-python.yml@3633e779a1fb48c6031f7e84c97b986b75a5ca67 # v1.6.0
     permissions:
       contents: read # check out the code
       security-events: write # required by the called workflow's jobs
