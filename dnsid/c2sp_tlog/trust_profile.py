@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from .canonical import parse_json_no_duplicate_members
 from .errors import C2spTlogParseError
 from .lr import parse_c2sp_tlog_lr
-from .policy import normalized_origin_policy, parse_c2sp_policy_file
+from .policy import _policy_file_keys, normalized_origin_policy, parse_c2sp_policy_file
 from .signed_note import SignedNoteKey, parse_signed_note_verifier_key
 
 _MEMBERS = {
@@ -45,26 +45,22 @@ def parse_c2sp_tlog_trust_profile(data: bytes) -> C2spTlogTrustProfile:
         or not isinstance(value["bundle_verifier_keys"], list)
     ):
         raise C2spTlogParseError("invalid c2sp-tlog trust profile")
-    reference = parse_c2sp_tlog_lr(
-        f"c2sp-tlog:{value['scope']}:{value['log_prefix']}#trust-profile"
-    )
     try:
         policy_document = value["tlog_policy"].encode("utf-8")
     except UnicodeEncodeError as exc:
         raise C2spTlogParseError("c2sp-tlog trust profile policy is not UTF-8") from exc
     key_strings = value["bundle_verifier_keys"]
-    if not key_strings or any(
+    if any(
         not isinstance(key, str) or not key or key != key.strip() for key in key_strings
     ):
         raise C2spTlogParseError("c2sp-tlog trust profile requires bundle verifier keys")
     if len(set(key_strings)) != len(key_strings):
         raise C2spTlogParseError("c2sp-tlog trust profile bundle verifier keys must be distinct")
     keys = [parse_signed_note_verifier_key(key) for key in key_strings]
-    validate_c2sp_bundle_verifier_keys(keys, required_name="dnsid-stream-bundle")
     profile = C2spTlogTrustProfile(
         version=1,
-        scope=reference.scope,
-        log_prefix=reference.log_prefix,
+        scope=value["scope"],
+        log_prefix=value["log_prefix"],
         policy_document=policy_document,
         bundle_verifier_keys=keys,
     )
@@ -82,18 +78,25 @@ def validate_c2sp_tlog_trust_profile(profile: C2spTlogTrustProfile) -> None:
         or not isinstance(profile.log_prefix, str)
         or not isinstance(profile.policy_document, bytes)
         or not isinstance(profile.bundle_verifier_keys, list)
-        or not profile.bundle_verifier_keys
     ):
         raise C2spTlogParseError("invalid c2sp-tlog trust profile")
     reference = parse_c2sp_tlog_lr(f"c2sp-tlog:{profile.scope}:{profile.log_prefix}#trust-profile")
+    if (profile.scope, profile.log_prefix) != (reference.scope, reference.log_prefix):
+        raise C2spTlogParseError("invalid trust profile selector")
     try:
         policy = parse_c2sp_policy_file(profile.policy_document.decode("utf-8"))
     except UnicodeDecodeError as exc:
         raise C2spTlogParseError("c2sp-tlog trust profile policy is not UTF-8") from exc
     checkpoint = normalized_origin_policy(policy, reference.origin)
+    if set(policy.origins) != {reference.origin}:
+        raise C2spTlogParseError("trust profile must bind exactly one origin")
+    if reference.scope == "public" and (
+        not checkpoint.quorum or any(k.signature_type != b"\x01" for k in checkpoint.log_keys)
+    ):
+        raise C2spTlogParseError("public profile requires Ed25519 log keys and witness quorum")
     validate_c2sp_bundle_verifier_keys(
         profile.bundle_verifier_keys,
-        [*checkpoint.log_keys, *checkpoint.witness_keys],
+        _policy_file_keys(policy),
         required_name="dnsid-stream-bundle",
     )
 

@@ -209,6 +209,33 @@ changes when a process must observe the new state before cache expiry.
 
 ### Transparency-log trust and recovery
 
+With `discovery=True`, the manager authenticates the TXT signature before
+fetching the advertised log's HTTPS profile. The log operator controls the
+checkpoint keys, witnesses and bundle signers. A compromised endpoint can
+change them on the next uncached read. Use pinned profiles when you need
+independent approval of these keys. Never share a checkpoint namespace
+between discovery and pinned trust, or between different policies for the
+same origin.
+
+Discovery can contact any HTTPS path and port on hosts allowed by
+`private_address_hosts` **before** counterparty acceptance. Restrict these
+exceptions to hosts that counterparties may contact. The manager commits
+new checkpoints only after verification and any configured acceptance checks
+succeed. Without `trusted_entities`, any verified counterparty can consume
+capacity. An empty list denies all counterparties. Direct verification
+approves the selected log and verified migration predecessors on success.
+Preloading alone does not approve a log.
+
+`InMemoryCheckpointStore(max_discovery_origins=4096)` limits discovery to
+4,096 origins by default. Existing origins still work at capacity. Custom
+stores must expose a positive `max_discovery_origins`, preserve
+`TrustedCheckpoint.discovery_scope`, and atomically enforce ownership and
+capacity on first publication. Preserve this accounting across restarts.
+To recover capacity, raise the limit or stop all writers and migrate all
+checkpoints, scope markers and counts to a larger store. Never evict a
+checkpoint to free a slot. If publication fails partway through a migration
+chain, retain the checkpoints already committed.
+
 **The built-in checkpoint store is in memory.** It rejects rollback/forks only
 within the lifetime of that store instance. Restarting or recreating the store
 loses remembered trust, even though signature, witness, and freshness checks still

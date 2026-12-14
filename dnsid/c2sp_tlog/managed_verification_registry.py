@@ -5,17 +5,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ..exceptions import ArgumentError
-from ..interfaces import LogReader
 from ..registry import LogRegistry
 from .checkpoint_store import CheckpointStore, InMemoryCheckpointStore
-from .errors import C2spTlogParseError, C2spTlogVerificationError
+from .errors import C2spTlogParseError
 from .lr import checkpoint_origin, parse_c2sp_tlog_lr
 from .policy import parse_c2sp_policy_file
-from .reader import C2spTlogReader
 from .resource_fetcher import C2spBoundedResourceFetcher, SafeC2spResourceFetcher
-from .trust_profile import parse_c2sp_tlog_trust_profile
+from .trust_profile import C2spTlogTrustProfile, parse_c2sp_tlog_trust_profile
 from .verification_registry import (
     C2spTlogVerificationOptions,
+    _add_profiles,
+    _register_catalog,
     create_c2sp_tlog_verification_registry,
 )
 
@@ -130,13 +130,15 @@ _KNOWN_PRODUCTION_TRUST_PROFILE = (
 class DnsidManagedVerificationOptions:
     """Shared infrastructure for managed DNSid log verification.
 
-    Trust roots, freshness, resource limits, and bundle preference are fixed by
-    the embedded managed catalog. Callers needing different trust use
+    Additional profiles extend the embedded catalog without replacing any
+    managed entry. All entries use the fixed managed freshness and resource
+    limits. Callers needing different settings use
     :func:`create_c2sp_tlog_verification_registry`.
     """
 
     resource_fetcher: C2spBoundedResourceFetcher | None = None
     trusted_checkpoint_store: CheckpointStore | None = None
+    additional_profiles: list[C2spTlogTrustProfile] | None = None
 
 
 @dataclass(frozen=True)
@@ -238,7 +240,7 @@ def _create_dnsid_managed_verification_registry(
             if (profile.scope, profile.log_prefix) != selector:
                 raise C2spTlogParseError("DNSid managed trust profile selector mismatch")
             verification_options = C2spTlogVerificationOptions(
-                trust_profile=profile,
+                trust_profiles=[profile],
                 resource_fetcher=fetcher,
                 trusted_checkpoint_store=store,
                 checkpoint_freshness_ms=_MANAGED_FRESHNESS_MS,
@@ -268,21 +270,17 @@ def _create_dnsid_managed_verification_registry(
     registry = LogRegistry()
     if options.resource_fetcher is None and isinstance(fetcher, SafeC2spResourceFetcher):
         registry._owned_resources.append(fetcher)
-
-    def reader(lr: str) -> LogReader:
-        reference = parse_c2sp_tlog_lr(lr)
-        selected = registries.get((reference.scope, reference.log_prefix))
-        if selected is None:
-            raise C2spTlogParseError("unknown DNSid managed trust selector")
-        bound = selected.new_reader(lr)
-        if not isinstance(bound, C2spTlogReader):
-            raise C2spTlogVerificationError(
-                "managed c2sp-tlog registry returned an incompatible reader"
-            )
-        bound._options.migration_reader_factory = registry.new_reader
-        return bound
-
-    registry.register("c2sp-tlog", reader)
+    if options.additional_profiles is not None:
+        try:
+            _add_profiles(registries, options.additional_profiles, C2spTlogVerificationOptions(
+                resource_fetcher=fetcher, trusted_checkpoint_store=store,
+                checkpoint_freshness_ms=_MANAGED_FRESHNESS_MS,
+                max_bundle_lifetime_ms=_MANAGED_FRESHNESS_MS,
+            ))
+        except BaseException:
+            registry.close()
+            raise
+    _register_catalog(registry, registries, managed=True)
     return registry
 
 

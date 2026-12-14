@@ -5,10 +5,12 @@ from __future__ import annotations
 import datetime
 import time
 from collections.abc import Awaitable, Callable, Generator
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import wraps
-from typing import ParamSpec, TypeVar, cast
+from typing import TYPE_CHECKING, Concatenate, ParamSpec, TypeVar, cast
 
+from .._admission import admission, current
 from .._utils import parse_ledger_ref
 from .._verification_budget import (
     async_run_blocking,
@@ -83,6 +85,9 @@ from .stream_verifier import (
     _verify_stream_lifecycle_steps,
     verify_occurrence,
 )
+
+if TYPE_CHECKING:
+    from ._discovery import Discovery, StagedStore
 
 _DEFAULT_MAX_MIGRATION_DEPTH = 8
 _DEFAULT_MAX_MIGRATION_HISTORY_EVENTS = 10_000
@@ -233,15 +238,26 @@ _P = ParamSpec("_P")
 _R = TypeVar("_R")
 
 
-def _verification_boundary(func: Callable[_P, _R]) -> Callable[_P, _R]:
+def _verification_boundary(
+    func: Callable[Concatenate[C2spTlogReader, _P], _R],
+) -> Callable[Concatenate[C2spTlogReader, _P], _R]:
     """Adapt binding and transport failures at the shared LogReader boundary."""
 
     @wraps(func)
-    def wrapped(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+    def wrapped(reader: C2spTlogReader, /, *args: _P.args, **kwargs: _P.kwargs) -> _R:
         from ..exceptions import VerificationError
 
         try:
-            return func(*args, **kwargs)
+            if func.__name__ == "canonical":
+                return func(reader, *args, **kwargs)
+            with admission() if current.get() is None else nullcontext() as owned:
+                bound = reader._discovery.resolve(reader) if reader._discovery else reader
+                result = func(bound, *args, **kwargs)
+                if owned and owned.stores and func.__name__ != "preload_history":
+                    owned.publish(reader.lr)
+                if bound is not reader and func.__name__ == "verify_bilateral_binding":
+                    reader._trusted_entity_key = bound._trusted_entity_key
+                return result
         except VerificationError:
             raise
         except C2spTlogError as exc:
@@ -258,15 +274,24 @@ def _verification_boundary(func: Callable[_P, _R]) -> Callable[_P, _R]:
 
 
 def _async_verification_boundary(
-    func: Callable[_P, Awaitable[_R]],
-) -> Callable[_P, Awaitable[_R]]:
+    func: Callable[Concatenate[C2spTlogReader, _P], Awaitable[_R]],
+) -> Callable[Concatenate[C2spTlogReader, _P], Awaitable[_R]]:
     """Apply the same error boundary to awaited resource and predecessor reads."""
     @wraps(func)
-    async def wrapped(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+    async def wrapped(reader: C2spTlogReader, /, *args: _P.args, **kwargs: _P.kwargs) -> _R:
         from ..exceptions import VerificationError
 
         try:
-            return await func(*args, **kwargs)
+            with admission() if current.get() is None else nullcontext() as owned:
+                bound = (
+                    await reader._discovery.async_resolve(reader) if reader._discovery else reader
+                )
+                result = await func(bound, *args, **kwargs)
+                if owned and owned.stores and func.__name__ != "async_preload_history":
+                    await owned.async_publish(reader.lr)
+                if bound is not reader and func.__name__ == "async_verify_bilateral_binding":
+                    reader._trusted_entity_key = bound._trusted_entity_key
+                return result
         except VerificationError:
             raise
         except C2spTlogError as exc:
@@ -310,6 +335,12 @@ class C2spTlogReader(LogReader):
       sufficiently fresh checkpoint (``checkpoint_freshness_ms``).
     * Merkle inclusion — entry inclusion proofs against the checkpoint root.
     """
+
+    _discovery: Discovery | None = None
+    _admission_token: object | None = None
+    _profile_bytes = 0
+    _staged: StagedStore | None = None
+    _latest_witness_ms = 0
 
     def __init__(self, lr: str, options: C2spTlogReaderOptions) -> None:
         """Bind a reader to the stream addressed by *lr* and validate *options*.
@@ -682,9 +713,7 @@ class C2spTlogReader(LogReader):
                 entry, history.current_stream_events,
                 self._verifier_options(parsed, entity_key, history.checkpoint_witness_time),
             ).event
-        context = _MigrationContext(
-            _MigrationBudget(self._options.migration_limits, {self.parsed.lr})
-        )
+        context = self._migration_context()
         witness_time = self._prepare_scan(evidence, context)
         self._enforce_append_only_consistency(evidence, witness_time)
         history = run_verification(
@@ -801,6 +830,11 @@ class C2spTlogReader(LogReader):
         )
         return self._cutoff_result(history, final_entry_ref, context)
 
+    def _migration_context(self) -> _MigrationContext:
+        return _MigrationContext(_MigrationBudget(
+            self._options.migration_limits, {self.parsed.lr}, response_bytes=self._profile_bytes,
+        ))
+
     def _cutoff_context(
         self, final_entry_ref: str, max_depth: int, max_events: int,
         max_response_bytes: int, seen_log_references: frozenset[str],
@@ -821,6 +855,7 @@ class C2spTlogReader(LogReader):
             max_response_bytes=max_response_bytes,
         )
         budget = _MigrationBudget(limits, set(seen_log_references) | {self.parsed.lr})
+        budget.add_response(self._profile_bytes)
         budget.activate()
         return cutoff, _MigrationContext(budget)
 
@@ -911,9 +946,7 @@ class C2spTlogReader(LogReader):
         if isinstance(self._source, _FetchedStreamBundleSource):
             history = await self._async_load_complete_history(event.domain, entity_key)
         else:
-            context = _MigrationContext(
-                _MigrationBudget(self._options.migration_limits, {self.parsed.lr})
-            )
+            context = self._migration_context()
             witness_time = await async_run_blocking(self._prepare_scan, evidence, context)
             await async_run_blocking(self._enforce_append_only_consistency, evidence, witness_time)
 
@@ -991,9 +1024,8 @@ class C2spTlogReader(LogReader):
         cached = self._cached_history(cache_key, require_fresh) if use_cache else None
         if cached is not None:
             return cached
-        context = migration_context or _MigrationContext(
-            _MigrationBudget(self._options.migration_limits, {self.parsed.lr})
-        )
+        context = migration_context or self._migration_context()
+
         def verify_migration(event: MigrationEvent) -> MigrationVerificationResult:
             return self._verify_prior_history(event, domain, trusted, context)
 
@@ -1042,9 +1074,7 @@ class C2spTlogReader(LogReader):
         cached = self._cached_history(cache_key, require_fresh) if use_cache else None
         if cached is not None:
             return cached
-        context = migration_context or _MigrationContext(
-            _MigrationBudget(self._options.migration_limits, {self.parsed.lr})
-        )
+        context = migration_context or self._migration_context()
 
         async def verify_migration(event: MigrationEvent) -> MigrationVerificationResult:
             return await self._async_verify_prior_history(event, domain, trusted, context)
@@ -1121,7 +1151,40 @@ class C2spTlogReader(LogReader):
             ),
         )
 
+        self._record_history(result, context, bundle)
         return result
+
+    def _record_history(
+        self, history: _VerifiedHistory, context: _MigrationContext,
+        bundle: VerifiedC2spStreamBundle | None = None,
+    ) -> None:
+        if self._staged is None:
+            return
+        scope = current.get()
+        if scope is None or scope.closed:
+            raise C2spTlogVerificationError("discovery admission scope closed")
+        if context.depth == 0:
+            # Only the stitched lifecycle authorizes predecessors, not their retrieval.
+            scope.target = self.lr
+            scope.chain = {self.lr} | {
+                event.previous_log for event in history.events if isinstance(event, MigrationEvent)
+            }
+        latest_witness_ms = bundle._latest_witness_ms if bundle else self._latest_witness_ms
+        expiry = history.evidence_expires_at
+        age = (self._options.bundle_checkpoint_freshness_ms if expiry is not None
+               else self._options.checkpoint_freshness_ms)
+        witness_ms = history.checkpoint_witness_time.timestamp() * 1000
+
+        def check() -> None:
+            now = self._now_ms()
+            if latest_witness_ms > now + self._options.max_clock_skew_ms:
+                raise C2spTlogVerificationError("discovery witness time is in the future")
+            if age is not None and now - witness_ms > age:
+                raise C2spTlogVerificationError("discovery checkpoint is too stale")
+            if expiry is not None and now >= expiry.timestamp() * 1000:
+                raise C2spTlogVerificationError("discovery stream bundle is expired")
+
+        self._staged.evidence.append((self.lr, check))
 
     def _prepare_scan(
         self, evidence: StreamEvidence, context: _MigrationContext,
@@ -1159,6 +1222,8 @@ class C2spTlogReader(LogReader):
                 C2spLifecycleErrorCategory.INVALID_EVIDENCE,
             )
         _verified_complete_scan_entries(evidence)
+        if self._staged is not None:
+            self._latest_witness_ms = max(policy_result.accepted_witness_timestamps) * 1000
         return policy_result.checkpoint_witness_time
 
     def _scan_history_steps(
@@ -1193,6 +1258,7 @@ class C2spTlogReader(LogReader):
             ),
         )
 
+        self._record_history(result, context)
         return result
 
     def _verify_prior_history(
@@ -1205,6 +1271,9 @@ class C2spTlogReader(LogReader):
         reader = self._prior_reader(event, context)
         if isinstance(reader, C2spTlogReader):
             cutoff = self._prior_cutoff(event, reader)
+            if reader._discovery is not None:
+                reader = reader._discovery.resolve(reader)
+                context.budget.add_response(reader._profile_bytes)
             prior = reader._load_complete_history(
                 domain,
                 trusted,
@@ -1240,6 +1309,9 @@ class C2spTlogReader(LogReader):
         reader = self._prior_reader(event, context)
         if isinstance(reader, C2spTlogReader):
             cutoff = self._prior_cutoff(event, reader)
+            if reader._discovery is not None:
+                reader = await reader._discovery.async_resolve(reader)
+                context.budget.add_response(reader._profile_bytes)
             prior = await reader._async_load_complete_history(
                 domain, trusted, cutoff_index=cutoff.entry_index,
                 migration_context=_MigrationContext(context.budget, context.depth + 1),

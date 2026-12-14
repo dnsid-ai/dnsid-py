@@ -9,6 +9,7 @@ import pytest
 
 from dnsid._verification_budget import BudgetExhausted, verification_budget
 from dnsid.c2sp_tlog import (
+    C2spCheckpointStoreError,
     InMemoryCheckpointStore,
     TrustedCheckpoint,
 )
@@ -25,6 +26,32 @@ def store():
     result = InMemoryCheckpointStore()
     result.put(BASE)
     return result
+
+
+def test_discovery_scope_and_capacity_are_atomic():
+    store = InMemoryCheckpointStore(max_discovery_origins=1)
+    barrier = threading.Barrier(2)
+
+    def install(scope):
+        barrier.wait()
+        try:
+            store.put(replace(BASE, discovery_scope=scope))
+        except C2spCheckpointStoreError:
+            return None
+        return scope
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(install, ("public", "testnet")))
+    assert results.count(None) == 1
+    owned = store.get(BASE.origin)
+    assert owned.discovery_scope == next(scope for scope in results if scope)
+    with pytest.raises(C2spCheckpointStoreError, match="scope"):
+        store.put(BASE)
+    with pytest.raises(C2spCheckpointStoreError, match="capacity"):
+        store.put(replace(owned, origin="other.example"))
+    store.put(replace(owned, tree_size=1, root_hash=bytes(32)))
+    assert store.get(BASE.origin).tree_size == 1
+    assert store.get("other.example") is None
 
 
 def _reader(store):

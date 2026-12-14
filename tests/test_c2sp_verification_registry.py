@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import datetime
 import hashlib
+import json
 from unittest.mock import patch
 
 import pytest
@@ -256,7 +258,8 @@ def test_factory_rejects_invalid_configuration(
 
 
 @pytest.mark.parametrize("field", list(C2spResourceFetchGuarantees.__dataclass_fields__))
-def test_factory_eagerly_rejects_missing_fetcher_capability(field: str) -> None:
+@pytest.mark.parametrize("discovery", [None, True])
+def test_factory_eagerly_rejects_missing_fetcher_capability(field: str, discovery) -> None:
     class InsufficientFetcher(_Fetcher):
         def security_guarantees(self) -> C2spResourceFetchGuarantees:
             values = dict.fromkeys(
@@ -265,13 +268,15 @@ def test_factory_eagerly_rejects_missing_fetcher_capability(field: str) -> None:
             values[field] = False
             return C2spResourceFetchGuarantees(**values)
 
+    fetcher = InsufficientFetcher(b"unused")
     with pytest.raises(ArgumentError, match="lacks"):
         create_c2sp_tlog_verification_registry(
             C2spTlogVerificationOptions(
-                policy_document=_policy_document(),
-                resource_fetcher=InsufficientFetcher(b"unused"),
+                policy_document=None if discovery else _policy_document(),
+                discovery=discovery, max_bundle_lifetime_ms=60_000, resource_fetcher=fetcher,
             )
         )
+    assert not fetcher.calls
 
 
 def test_transport_config_reaches_built_in_fetcher() -> None:
@@ -346,9 +351,12 @@ def test_scan_limits_require_strict_positive_runtime_integers() -> None:
             C2spScanLimits(**kwargs)  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("trusted_size", [None, 1, 2])
+@pytest.mark.parametrize(("trusted_size", "mode"), [
+    (None, "policy"), (1, "policy"), (2, "policy"),
+    (None, "discovery"), (None, "composed"), (None, "async"), (1, "discovery"),
+])
 def test_factory_registry_verifies_identity_from_standard_c2sp_resources(
-    monkeypatch: pytest.MonkeyPatch, trusted_size,
+    monkeypatch: pytest.MonkeyPatch, trusted_size, mode,
 ) -> None:
     """Exercise factory -> IdentityManager using checkpoint and entry-bundle bytes."""
     from dnsid.c2sp_tlog import C2spCheckpointConsistencyError, TrustedCheckpoint
@@ -436,10 +444,19 @@ def test_factory_registry_verifies_identity_from_standard_c2sp_resources(
     if trusted_size is not None:
         trusted = TrustedCheckpoint("log.example", trusted_size, bytes(32), now)
         store.put(trusted)
+    fetcher = ResourceFetcher()
+    profile_url = "https://log.example/dnsid-trust-profile"
+    discovery = mode != "policy"
+    fetcher.resources[profile_url] = json.dumps({
+        "version": 1, "scope": "public", "log_prefix": "https://log.example",
+        "tlog_policy": policy.decode(), "bundle_verifier_keys": [],
+    }).encode()
     registry = create_c2sp_tlog_verification_registry(
         C2spTlogVerificationOptions(
-            policy_document=policy,
-            resource_fetcher=ResourceFetcher(),
+            policy_document=None if discovery else policy,
+            discovery=True if discovery else None,
+            max_bundle_lifetime_ms=300_000,
+            resource_fetcher=fetcher,
             trusted_checkpoint_store=store,
             checkpoint_freshness_ms=5 * 60 * 1000,
             max_clock_skew_ms=1_000,
@@ -472,14 +489,54 @@ def test_factory_registry_verifies_identity_from_standard_c2sp_resources(
         "dnsid.manager._fetch_strict_json_status",
         lambda *args, **kwargs: AgentStatus("ACTIVE", now),
     )
-    manager = IdentityManager.for_verification(
-        IdentityManagerDependencies(dns_resolver=resolver, log_registry=registry)
-    )
+    from dnsid import LogRegistry, VerificationConfig
+
+    if mode in ("composed", "async"):
+        outer = LogRegistry()
+        outer.register("c2sp-tlog", registry.new_reader)
+        registry = outer
+    deps = IdentityManagerDependencies(dns_resolver=resolver, log_registry=registry)
+    assert not fetcher.calls
+    if mode == "async":
+        async def async_keys(self, uri, **kwargs):
+            return fetch_jwks(uri)
+
+        async def async_status(self, *args, **kwargs):
+            return AgentStatus("ACTIVE", now)
+
+        monkeypatch.setattr(IdentityManager, "_async_fetch_key_set", async_keys)
+        monkeypatch.setattr(IdentityManager, "_async_fetch_status", async_status)
+
+        async def concurrent_verification():
+            async with IdentityManager.for_verification(deps) as verifier:
+                results = await asyncio.gather(*(verifier.async_verify_domain(domain)
+                                                 for _ in range(2)))
+                assert all(result.domain == domain for result in results)
+                assert store.get("log.example").discovery_scope == "public"
+                assert [url for url, _ in fetcher.calls].count(profile_url) == 2
+
+        asyncio.run(concurrent_verification())
+        return
+    if discovery and not trusted:
+        with IdentityManager.for_verification(
+            deps, verification=VerificationConfig(trusted_entities=[]),
+        ) as denied:
+            for _ in range(2):
+                with pytest.raises(VerificationError, match="counterparty not accepted"):
+                    denied.verify_domain(domain)
+                assert store.get("log.example") is None
+        assert [url for url, _ in fetcher.calls].count(profile_url) == 2
+        fetcher.calls.clear()
+    manager = IdentityManager.for_verification(deps)
 
     try:
         if trusted is not None:
             with pytest.raises(VerificationError) as caught:
                 manager.verify_domain(domain)
+            if discovery:
+                assert caught.value.category == "CHECKPOINT_STORE_ERROR"
+                assert store.get("log.example") == trusted
+                return
             assert caught.value.category == ("LOG_FORK" if trusted_size == 1 else "LOG_ROLLBACK")
             assert not caught.value.transient
             diagnostic = caught.value.__cause__
@@ -496,6 +553,12 @@ def test_factory_registry_verifies_identity_from_standard_c2sp_resources(
             assert verified.domain == domain
             assert verified.jwks.keys == [operational_key]
             assert verified.record_signing_jwks.keys == [entity_key]
+            if discovery:
+                assert store.get("log.example").discovery_scope == "public"
+                assert [url for url, _ in fetcher.calls].count(profile_url) == 1
+                manager.verify_log_evidence(verified)
+                manager.load_domain_log(verified)
+                assert [url for url, _ in fetcher.calls].count(profile_url) == 3
     finally:
         manager.close()
 

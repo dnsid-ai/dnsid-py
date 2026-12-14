@@ -152,16 +152,17 @@ from dnsid import LogTrust
 
 Lifecycle-log trust used to build ``deps.log_registry`` when the caller supplies none.
 
-Exactly one variant must be set when `construct_identity_manager` uses it. Under
+Choose one variant, or combine managed trust with additional profiles. Under
 `merge_loaded_config` the section is replaced as a whole when the overlay sets any
 variant.
 
 **Attributes:**
 
 - `managed` (`bool | None`): ``True`` selects the embedded DNSid-managed trust catalog.
-- `profile` (`C2spTlogTrustProfile | None`): Parsed ``dnsid-c2sp-tlog-trust-profile@v1`` document.
+- `profiles` (`list[C2spTlogTrustProfile] | None`): Exact log trust profiles, optionally added to the managed catalog.
 - `policy_document` (`bytes | None`): Independently trusted C2SP ``tlog-policy`` bytes.
 - `policy_url` (`str | None`): Independently trusted C2SP ``tlog-policy`` HTTPS URL.
+- `discovery` (`bool | None`): Trust the profile served by the authenticated record's HTTPS log.
 
 ## `KeySource`
 

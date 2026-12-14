@@ -99,7 +99,7 @@ def _key_store(tmp_path: Path) -> str:
 
 
 @contextmanager
-def _tls_server(tmp_path: Path, body: bytes):
+def _tls_server(tmp_path: Path, body: bytes | dict[str, bytes], requests=None):
     """Serve *body* over TLS on localhost; yields (url, ca_bundle_path)."""
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
@@ -132,10 +132,13 @@ def _tls_server(tmp_path: Path, body: bytes):
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
+            if requests is not None:
+                requests.append((self.path, self.headers.get("Authorization")))
+            data = body[self.path] if isinstance(body, dict) else body
             self.send_response(200)
-            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Length", str(len(data)))
             self.end_headers()
-            self.wfile.write(body)
+            self.wfile.write(data)
 
         def log_message(self, *args):
             pass
@@ -320,8 +323,8 @@ def test_trust_profile_file_constructs_with_bundle_lifetime_default(tmp_path):
     profile = tmp_path / "trust.json"
     profile.write_bytes(_trust_profile_document())
     loaded = load_environment({"DNSID_LOG_TRUST_PROFILE_FILE": str(profile)})
-    assert loaded.log_trust.profile is not None
-    assert loaded.log_trust.profile.log_prefix == "https://log.example"
+    assert len(loaded.log_trust.profiles) == 1
+    assert loaded.log_trust.profiles[0].log_prefix == "https://log.example"
     manager = construct_identity_manager(loaded)
     reader = manager._log_registry.new_reader("c2sp-tlog:public:https://log.example#x")
     assert reader._options.max_bundle_lifetime_ms == 600_000
@@ -586,9 +589,37 @@ def test_file_loader_maps_every_section(tmp_path):
     )
 
 
-def test_file_loader_inline_profile_is_parsed(tmp_path):
+@pytest.mark.parametrize("managed", [False, True])
+def test_profile_catalog_and_environment_replacement(tmp_path, managed):
+    profile = json.loads(_trust_profile_document())
+    trust = {"profiles": [profile]}
+    if managed:
+        trust["managed"] = True
+    loaded = load_file(_write_file(tmp_path, {"logTrust": trust}))
+    with construct_identity_manager(loaded) as manager:
+        reader = manager._log_registry.new_reader("c2sp-tlog:public:https://log.example#x")
+        assert reader._options.checkpoint_freshness_ms == 600_000
+    profile_file = tmp_path / "profile.json"
+    profile_file.write_bytes(_trust_profile_document())
+    env = load_environment({"DNSID_LOG_TRUST_PROFILE_FILE": str(profile_file)})
+    assert merge_loaded_config(loaded, env).log_trust == env.log_trust
+
+
+def test_discovery_config_requires_explicit_exclusive_opt_in(tmp_path):
+    for trust in ({"discovery": False}, {"discovery": True, "policyUrl": ""},
+                  {"discovery": True, "managed": True}, {"profiles": []}):
+        with pytest.raises(ArgumentError):
+            construct_identity_manager(load_file(_write_file(tmp_path, {"logTrust": trust})))
+    loaded = load_file(_write_file(tmp_path, {"logTrust": {"discovery": True}}))
+    with construct_identity_manager(loaded) as manager:
+        reader = manager._log_registry.new_reader("c2sp-tlog:public:https://log.example#x")
+        assert reader._discovery.options.max_bundle_lifetime_ms == 600_000
+
+
+def test_file_loader_rejects_singular_profile(tmp_path):
     path = _write_file(tmp_path, {"logTrust": {"profile": json.loads(_trust_profile_document())}})
-    assert load_file(path).log_trust.profile.log_prefix == "https://log.example"
+    with pytest.raises(ArgumentError, match="profile"):
+        load_file(path)
 
 
 @pytest.mark.parametrize(

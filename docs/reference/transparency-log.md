@@ -750,8 +750,8 @@ from dnsid.c2sp_tlog import C2spTlogVerificationOptions
 
 Configure `create_c2sp_tlog_verification_registry`.
 
-Exactly one of `trust_profile`, `policy_document`, and
-`policy_url` is required. A policy URL is independently trusted caller
+Choose `discovery`, `trust_profiles`,
+`policy_document`, or `policy_url`. A policy URL is independently trusted caller
 configuration and is never inferred from an identity record or log prefix.
 
 ``resource_fetcher`` is shared by policy and standard C2SP reads. Custom
@@ -764,7 +764,9 @@ The built-in fetcher requires HTTPS and HTTP 200, rejects redirects and
 unsafe destinations, pins connections to validated DNS results, bounds
 decoded bytes during reads, and uses finite deadlines.
 
-A trust profile or direct ``bundle_verifier_keys`` enables verified
+Discovery trusts the authenticated record's HTTPS log for the current policy
+and bundle keys. It requires a positive bundle lifetime. Pinned profiles
+never use discovery. A profile with keys or direct bundle keys enables verified
 per-domain stream bundles. Unavailable endpoints fall back to the bounded
 complete scanner. Growing checkpoints use candidate-authenticated hash tiles,
 never a consistency-related scan fallback.
@@ -887,8 +889,9 @@ from dnsid.c2sp_tlog import DnsidManagedVerificationOptions
 
 Shared infrastructure for managed DNSid log verification.
 
-Trust roots, freshness, resource limits, and bundle preference are fixed by
-the embedded managed catalog. Callers needing different trust use
+Additional profiles extend the embedded catalog without replacing any
+managed entry. All entries use the fixed managed freshness and resource
+limits. Callers needing different settings use
 `create_c2sp_tlog_verification_registry`.
 
 ## `InMemoryCheckpointStore`
@@ -911,10 +914,10 @@ not emit a runtime warning when this default is selected.
 ### `InMemoryCheckpointStore` constructor
 
 ```python
-InMemoryCheckpointStore() -> None
+InMemoryCheckpointStore(*, max_discovery_origins: int = 4096) -> None
 ```
 
-Create an empty store with no trusted checkpoints.
+Set a finite discovery capacity. Pinned checkpoints do not consume it.
 
 ### `get`
 

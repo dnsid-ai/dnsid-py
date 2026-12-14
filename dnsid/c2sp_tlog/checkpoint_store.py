@@ -27,7 +27,9 @@ from .errors import (
     C2spCheckpointConsistencyError,
     C2spCheckpointStoreError,
     C2spLifecycleErrorCategory,
+    C2spTlogParseError,
 )
+from .lr import validate_scope
 from .merkle import sha256
 
 
@@ -39,6 +41,7 @@ class TrustedCheckpoint:
     tree_size: int
     root_hash: bytes
     witness_time: datetime.datetime
+    discovery_scope: str | None = None
 
 
 def _checkpoint_snapshot(checkpoint: TrustedCheckpoint) -> TrustedCheckpoint:
@@ -61,10 +64,22 @@ def _checkpoint_snapshot(checkpoint: TrustedCheckpoint) -> TrustedCheckpoint:
         instant = checkpoint.witness_time.astimezone(datetime.UTC)
     except OverflowError as exc:
         raise ValueError("checkpoint witness time is outside the supported range") from exc
-    return TrustedCheckpoint(checkpoint.origin, checkpoint.tree_size, checkpoint.root_hash, instant)
+    if checkpoint.discovery_scope is not None:
+        validate_scope(checkpoint.discovery_scope)
+    return TrustedCheckpoint(checkpoint.origin, checkpoint.tree_size, checkpoint.root_hash, instant,
+                             checkpoint.discovery_scope)
 
 
 def _stored_checkpoint(
+    checkpoint: TrustedCheckpoint | None, origin: str, scope: str | None = None,
+) -> TrustedCheckpoint | None:
+    snapshot = _snapshot_for_origin(checkpoint, origin)
+    if snapshot is not None and snapshot.discovery_scope != scope:
+        raise C2spCheckpointStoreError("checkpoint discovery scope mismatch")
+    return snapshot
+
+
+def _snapshot_for_origin(
     checkpoint: TrustedCheckpoint | None, origin: str,
 ) -> TrustedCheckpoint | None:
     if checkpoint is None:
@@ -74,7 +89,7 @@ def _stored_checkpoint(
         if snapshot.origin != origin:
             raise ValueError("stored checkpoint origin mismatch")
         return snapshot
-    except (ValueError, TypeError, OverflowError) as exc:
+    except (ValueError, TypeError, OverflowError, C2spTlogParseError) as exc:
         raise C2spCheckpointStoreError("malformed stored checkpoint") from exc
 
 
@@ -103,6 +118,9 @@ class CheckpointStore(ABC):
     be split, or two concurrent verifications could each accept a different
     forked extension of the same trusted checkpoint.
     """
+
+    # Discovery stores must atomically enforce this finite limit and scope ownership.
+    max_discovery_origins: int | None = None
 
     @abstractmethod
     def get(self, origin: str) -> TrustedCheckpoint | None:
@@ -149,19 +167,21 @@ class InMemoryCheckpointStore(CheckpointStore):
     not emit a runtime warning when this default is selected.
     """
 
-    def __init__(self) -> None:
-        """Create an empty store with no trusted checkpoints."""
+    max_discovery_origins: int
+
+    def __init__(self, *, max_discovery_origins: int = 4096) -> None:
+        """Set a finite discovery capacity. Pinned checkpoints do not consume it."""
+        if type(max_discovery_origins) is not int or max_discovery_origins < 1:
+            raise ValueError("max_discovery_origins must be a positive integer")
+        self.max_discovery_origins = max_discovery_origins
+        self._discovery_count = 0
         self._by_origin: dict[str, TrustedCheckpoint] = {}
         self._meta = threading.Lock()
-        self._origin_locks: dict[str, threading.Lock] = {}
+        # Untrusted prefixes must not allocate permanent locks before admission.
+        self._origin_locks = [threading.Lock() for _ in range(256)]
 
     def _lock_for(self, origin: str) -> threading.Lock:
-        with _checkpoint_lock(self._meta):
-            lock = self._origin_locks.get(origin)
-            if lock is None:
-                lock = threading.Lock()
-                self._origin_locks[origin] = lock
-            return lock
+        return self._origin_locks[hash(origin) % len(self._origin_locks)]
 
     @contextmanager
     def _locked(self, origin: str) -> Iterator[None]:
@@ -172,7 +192,7 @@ class InMemoryCheckpointStore(CheckpointStore):
     def get(self, origin: str) -> TrustedCheckpoint | None:
         """Return the immutable trusted checkpoint for *origin*, or None if unseen."""
         with self._locked(origin):
-            return _stored_checkpoint(self._by_origin.get(origin), origin)
+            return _snapshot_for_origin(self._by_origin.get(origin), origin)
 
     def put(self, checkpoint: TrustedCheckpoint) -> None:
         """Seed advancing state without proof checks; reject equal-size conflicts."""
@@ -190,9 +210,19 @@ class InMemoryCheckpointStore(CheckpointStore):
         """
         candidate = _checkpoint_snapshot(candidate)
         with self._locked(candidate.origin):
-            verify(_stored_checkpoint(self._by_origin.get(candidate.origin), candidate.origin))
-            remaining_seconds()
-            self._advance_locked(candidate)
+            current = _stored_checkpoint(self._by_origin.get(candidate.origin), candidate.origin,
+                                         candidate.discovery_scope)
+            verify(current)
+            if current is None and candidate.discovery_scope is not None:
+                with _checkpoint_lock(self._meta):
+                    if self._discovery_count >= self.max_discovery_origins:
+                        raise C2spCheckpointStoreError("discovery origin capacity exhausted")
+                    remaining_seconds()
+                    self._advance_locked(candidate)
+                    self._discovery_count += 1
+            else:
+                remaining_seconds()
+                self._advance_locked(candidate)
 
     def _advance_locked(self, checkpoint: TrustedCheckpoint) -> None:
         current = self._by_origin.get(checkpoint.origin)
