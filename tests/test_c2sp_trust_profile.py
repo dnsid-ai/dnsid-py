@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -70,6 +71,22 @@ def test_catalog_rejects_duplicate_origins_and_mixed_bundle_requirements():
     with pytest.raises(ArgumentError, match="bundle"):
         create_c2sp_tlog_verification_registry(C2spTlogVerificationOptions(
             trust_profiles=[profile], require_stream_bundle=True,
+        ))
+
+
+@pytest.mark.parametrize("policy", [
+    "quorum none\n",
+    _POLICY.replace("quorum primary", "quorum none"),
+    _POLICY.replace("quorum primary", "quorum absent"),
+    _POLICY.replace("witness.example+da76602f+BG", "witness.example+da76602f+AG"),
+    _POLICY.replace("log.example+3db4ee08+Ac", "log.example+3db4ee08+Bc"),
+])
+def test_invalid_public_policy_rejected_at_construction(policy):
+    profile = parse_c2sp_tlog_trust_profile(_document(bundle_verifier_keys=[]))
+    invalid = replace(profile, policy_document=policy.encode())
+    with pytest.raises(ArgumentError, match="invalid c2sp-tlog trust profile"):
+        create_c2sp_tlog_verification_registry(C2spTlogVerificationOptions(
+            trust_profiles=[invalid],
         ))
 
 

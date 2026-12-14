@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import replace
 
 from .._admission import Admission, RequiresIsolation, current
+from .._verification_budget import remaining_seconds
 from ..exceptions import ArgumentError
 from ..registry import LogRegistry
 from .checkpoint_store import CheckpointStore, TrustedCheckpoint, _stored_checkpoint
@@ -33,6 +34,7 @@ class StagedStore(CheckpointStore):
         self.store = store
         self.scope = scope
         self.pending: list[tuple[TrustedCheckpoint, Verify]] = []
+        self.evidence: list[tuple[str, Callable[[], None]]] = []
 
     def _owned(self, stored: TrustedCheckpoint | None, origin: str) -> TrustedCheckpoint | None:
         checked = _stored_checkpoint(stored, origin, self.scope)
@@ -64,9 +66,23 @@ class StagedStore(CheckpointStore):
             candidate, recheck = self.pending[0]
             recheck(self.store.get(candidate.origin))
 
-    def publish(self) -> None:
+    def check_evidence(self, chain: set[str]) -> None:
+        if len(self.evidence) != len(self.pending):
+            raise C2spTlogVerificationError("unverified discovery checkpoint")
+        for lr, check in self.evidence:
+            if lr not in chain:
+                raise C2spTlogVerificationError("discovery checkpoint outside verified chain")
+            check()
+
+    def publish(self, check_evidence: Callable[[], None]) -> None:
         for candidate, recheck in self.pending:
-            self.store.verify_and_advance(replace(candidate, discovery_scope=self.scope), recheck)
+            def verify(stored: TrustedCheckpoint | None, check: Verify = recheck) -> None:
+                remaining_seconds()
+                check(stored)
+                # A competing writer may have held the lock or forced new proof work.
+                check_evidence()
+
+            self.store.verify_and_advance(replace(candidate, discovery_scope=self.scope), verify)
 
 
 class Discovery:
@@ -119,6 +135,7 @@ class Discovery:
             if not isinstance(bound, C2spTlogReader):
                 raise C2spTlogVerificationError("incompatible discovered reader")
             bound._options.migration_reader_factory = self.registry.new_reader
+            bound._staged = session.stores[id(self.store), ref.origin]
             bound._trusted_entity_key = reader._trusted_entity_key
             bound._profile_bytes = len(data) if data is not None else 0
             session.readers[reader] = bound

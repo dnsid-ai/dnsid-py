@@ -99,7 +99,7 @@ def _key_store(tmp_path: Path) -> str:
 
 
 @contextmanager
-def _tls_server(tmp_path: Path, body: bytes):
+def _tls_server(tmp_path: Path, body: bytes | dict[str, bytes], requests=None):
     """Serve *body* over TLS on localhost; yields (url, ca_bundle_path)."""
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
@@ -132,10 +132,13 @@ def _tls_server(tmp_path: Path, body: bytes):
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
+            if requests is not None:
+                requests.append((self.path, self.headers.get("Authorization")))
+            data = body[self.path] if isinstance(body, dict) else body
             self.send_response(200)
-            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Length", str(len(data)))
             self.end_headers()
-            self.wfile.write(body)
+            self.wfile.write(data)
 
         def log_message(self, *args):
             pass

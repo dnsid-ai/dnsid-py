@@ -231,13 +231,13 @@ class _Logs:
     def lr(self, name: str) -> str:
         return f"c2sp-tlog:testnet:https://{name}.example#{name}"
 
-    def issuance(self, name: str, *, entity=None, entity_private=None) -> str:
+    def issuance(self, name: str, *, entity=None, entity_private=None, gi="example") -> str:
         lr = self.lr(name)
         key = entity or self.entity_key
         private = entity_private or self.entity_private
         event = IssuanceEvent(
             domain=_DOMAIN,
-            governance_id="example",
+            governance_id=gi,
             entity_key=key,
             operational_key=self.operational_key,
             timestamp=_NOW - datetime.timedelta(minutes=5),
@@ -385,22 +385,8 @@ def _history(logs: _Logs, destination: str, **kwargs):
     return reader, reader.rebuild_history(_DOMAIN), fetcher
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["catalog", "managed", "discovery"])
-@pytest.mark.parametrize("bundles", [False, True])
-async def test_cross_operator_migration(mode, bundles):
-    from dnsid.c2sp_tlog import (
-        DnsidManagedVerificationOptions,
-        InMemoryCheckpointStore,
-        create_dnsid_managed_verification_registry,
-        parse_c2sp_tlog_trust_profile,
-    )
-
-    logs = _Logs.create()
-    first = logs.issuance("first")
-    destination = logs.migration("second", first, 0)
+def _profile_resources(logs, bundles):
     resources = {}
-    profiles = []
     for lr, entries in logs.entries.items():
         ref = parse_c2sp_tlog_lr(lr)
         prefix = ref.log_prefix
@@ -422,14 +408,36 @@ async def test_cross_operator_migration(mode, bundles):
             )
         else:
             resources[f"{prefix}/checkpoint"] = checkpoint
-            resources[f"{prefix}/tile/entries/000.p/1"] = encode_entry_bundle(entries)
+            resources[f"{prefix}/tile/entries/000.p/{len(entries)}"] = encode_entry_bundle(entries)
         document = canonical_bytes({
             "version": 1, "scope": ref.scope, "log_prefix": prefix,
             "tlog_policy": policy, "bundle_verifier_keys": keys,
         })
-        profiles.append(parse_c2sp_tlog_trust_profile(document))
-        if mode == "discovery":
-            resources[f"{prefix}/dnsid-trust-profile"] = document
+        resources[f"{prefix}/dnsid-trust-profile"] = document
+
+    return resources
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["catalog", "managed", "discovery"])
+@pytest.mark.parametrize("bundles", [False, True])
+async def test_cross_operator_migration(mode, bundles):
+    from dnsid.c2sp_tlog import (
+        DnsidManagedVerificationOptions,
+        InMemoryCheckpointStore,
+        create_dnsid_managed_verification_registry,
+        parse_c2sp_tlog_trust_profile,
+    )
+
+    logs = _Logs.create()
+    first = logs.issuance("first")
+    destination = logs.migration("second", first, 0)
+    resources = _profile_resources(logs, bundles)
+    profiles = []
+    if mode != "discovery":
+        for url in list(resources):
+            if url.endswith("/dnsid-trust-profile"):
+                profiles.append(parse_c2sp_tlog_trust_profile(resources.pop(url)))
 
     fetcher = _Fetcher(resources)
     store = InMemoryCheckpointStore()
@@ -523,6 +531,30 @@ def test_stream_bundles_use_the_same_recursive_cutoff_verification() -> None:
     assert [event.event_type for event in history] == ["ISSUANCE", "MIGRATION"]
     assert sum("?format=bundle" in url for url in fetcher.calls) == 2
     assert not any("tile/entries" in url for url in fetcher.calls)
+
+
+@pytest.mark.parametrize("role", ["other-log", "unused-witness"])
+def test_bundle_signer_cannot_reuse_any_policy_key(role):
+    logs = _Logs.create()
+    lr = logs.issuance("first")
+    log, witness, signer = (ed25519.Ed25519PrivateKey.generate() for _ in range(3))
+    extra = ("log " + _verifier_key("other.example", b"\x01", signer)
+             if role == "other-log" else "witness unused " + _verifier_key("unused", b"\x04", signer))
+    policy = (
+        "log " + _verifier_key("first.example", b"\x01", log) + "\n" + extra + "\n"
+        "witness w " + _verifier_key("migration-witness", b"\x04", witness) + "\nquorum w\n"
+    ).encode()
+    checkpoint = _checkpoint("first.example", logs.entries[lr], log, witness)
+    key = _bundle_key(signer)
+    data = _bundle(lr, logs.entries[lr], checkpoint, policy, signer, key)
+    options = C2spStreamBundleVerifierOptions(
+        policy_bytes=policy, entity_key=logs.entity_key, bundle_keys=[key],
+        checkpoint_freshness_ms=60_000, max_bundle_lifetime_ms=60_000,
+        max_bundle_bytes=100_000, max_events=5, now=_NOW.timestamp,
+    )
+    with pytest.raises(C2spTlogVerificationError, match="independent"):
+        verify_c2sp_stream_bundle(data, options)
+    assert options.checkpoint_store.get("first.example") is None
 
 
 def test_standalone_bundle_verifier_rejects_migration_without_predecessor_resolution() -> None:

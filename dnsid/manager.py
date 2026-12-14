@@ -1708,7 +1708,9 @@ class IdentityManager:
                 domain, revalidate=refresh, cache_result=False,
             )
             self._accept_verification(domain, result, peer_cert, acceptance=True)
-            await scope.async_publish()
+            await scope.async_publish(result.record.lr, lambda: self._cache_verification(
+                result, cache_result=False, status_generation=generation,
+            ))
             return self._cache_verification(result, status_generation=generation)
 
     def verify_local_publication(self) -> VerifiedDomain:
@@ -1759,7 +1761,9 @@ class IdentityManager:
                     )
                 ))
                 self._accept_verification(domain, result, peer_cert, acceptance=acceptance)
-                scope.publish()
+                scope.publish(result.record.lr, lambda: self._cache_verification(
+                    result, cache_result=False, status_generation=generation,
+                ))
                 return self._cache_verification(result, status_generation=generation)
 
     def _accept_verification(

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from .canonical import parse_json_no_duplicate_members
 from .errors import C2spTlogParseError
 from .lr import parse_c2sp_tlog_lr
-from .policy import normalized_origin_policy, parse_c2sp_policy_file
+from .policy import _policy_file_keys, normalized_origin_policy, parse_c2sp_policy_file
 from .signed_note import SignedNoteKey, parse_signed_note_verifier_key
 
 _MEMBERS = {
@@ -94,11 +94,9 @@ def validate_c2sp_tlog_trust_profile(profile: C2spTlogTrustProfile) -> None:
         not checkpoint.quorum or any(k.signature_type != b"\x01" for k in checkpoint.log_keys)
     ):
         raise C2spTlogParseError("public profile requires Ed25519 log keys and witness quorum")
-    # Unused witnesses are still checkpoint keys, even with quorum none.
-    witnesses = policy.origins[reference.origin].witness_keys
     validate_c2sp_bundle_verifier_keys(
         profile.bundle_verifier_keys,
-        checkpoint.log_keys + [k for k in witnesses if isinstance(k, SignedNoteKey)],
+        _policy_file_keys(policy),
         required_name="dnsid-stream-bundle",
     )
 

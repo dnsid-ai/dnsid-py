@@ -46,6 +46,7 @@ from .lr import ParsedC2spTlogLr, parse_c2sp_tlog_lr
 from .merkle import merkle_root_from_entries, sha256, verify_consistency, verify_inclusion
 from .policy import (
     C2spTlogPolicy,
+    _policy_file_keys,
     enforce_checkpoint_policy,
     normalized_origin_policy,
     parse_c2sp_policy_file,
@@ -135,6 +136,7 @@ class VerifiedC2spStreamBundle:
         default=datetime.datetime.min.replace(tzinfo=datetime.UTC), kw_only=True
     )
     checkpoint_bytes: bytes = field(default=b"", kw_only=True)
+    _latest_witness_ms: int = field(init=False, repr=False, compare=False, default=0)
     migration_results: dict[int, MigrationVerificationResult] = field(
         default_factory=dict, repr=False, kw_only=True
     )
@@ -473,7 +475,7 @@ def _verify_c2sp_stream_bundle_steps(
     if now_ms - witness_time_ms > options.checkpoint_freshness_ms:
         raise C2spTlogVerificationError("stream bundle checkpoint is too stale")
 
-    signer_kid = _verify_bundle_signature(obj, options.bundle_keys, policy, reference)
+    signer_kid = _verify_bundle_signature(obj, options.bundle_keys, policy)
     entries = _parse_and_verify_events(raw_events, checkpoint)
     if cutoff_index is not None:
         entries = [entry for entry in entries if entry.index <= cutoff_index]
@@ -546,6 +548,7 @@ def _verify_c2sp_stream_bundle_steps(
         bundle_signer_kid=signer_kid,
         migration_results=migration_results,
     )
+    result._latest_witness_ms = max(policy_result.accepted_witness_timestamps) * 1000
     _verify_and_advance_checkpoint(
         reference, checkpoint, witness_time, options
     )
@@ -791,7 +794,6 @@ def _verify_bundle_signature(
     obj: dict[str, object],
     bundle_keys: list[SignedNoteKey],
     policy: C2spTlogPolicy,
-    reference: ParsedC2spTlogLr,
 ) -> str:
     sig = _exact_object(obj["sig"], _SIG_MEMBERS, "stream bundle sig")
     if sig["alg"] != "EdDSA":
@@ -807,12 +809,8 @@ def _verify_bundle_signature(
         or key.signature_type not in (None, b"\x01")
     ):
         raise C2spTlogVerificationError("stream bundle signer must be Ed25519")
-    accepted_policy = normalized_origin_policy(policy, reference.origin)
-    checkpoint_key_bytes = {
-        item.key_bytes
-        for item in [*accepted_policy.log_keys, *accepted_policy.witness_keys]
-    }
-    if key.key_bytes in checkpoint_key_bytes:
+    checkpoint_key_bytes = {item.key_bytes for item in _policy_file_keys(policy)}
+    if any(signer.key_bytes in checkpoint_key_bytes for signer in bundle_keys):
         raise C2spTlogVerificationError(
             "stream bundle signer must be independent of checkpoint policy keys"
         )

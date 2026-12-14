@@ -87,7 +87,7 @@ from .stream_verifier import (
 )
 
 if TYPE_CHECKING:
-    from ._discovery import Discovery
+    from ._discovery import Discovery, StagedStore
 
 _DEFAULT_MAX_MIGRATION_DEPTH = 8
 _DEFAULT_MAX_MIGRATION_HISTORY_EVENTS = 10_000
@@ -254,7 +254,7 @@ def _verification_boundary(
                 bound = reader._discovery.resolve(reader) if reader._discovery else reader
                 result = func(bound, *args, **kwargs)
                 if owned and owned.stores and func.__name__ != "preload_history":
-                    owned.publish()
+                    owned.publish(reader.lr)
                 if bound is not reader and func.__name__ == "verify_bilateral_binding":
                     reader._trusted_entity_key = bound._trusted_entity_key
                 return result
@@ -288,7 +288,7 @@ def _async_verification_boundary(
                 )
                 result = await func(bound, *args, **kwargs)
                 if owned and owned.stores and func.__name__ != "async_preload_history":
-                    await owned.async_publish()
+                    await owned.async_publish(reader.lr)
                 if bound is not reader and func.__name__ == "async_verify_bilateral_binding":
                     reader._trusted_entity_key = bound._trusted_entity_key
                 return result
@@ -339,6 +339,8 @@ class C2spTlogReader(LogReader):
     _discovery: Discovery | None = None
     _admission_token: object | None = None
     _profile_bytes = 0
+    _staged: StagedStore | None = None
+    _latest_witness_ms = 0
 
     def __init__(self, lr: str, options: C2spTlogReaderOptions) -> None:
         """Bind a reader to the stream addressed by *lr* and validate *options*.
@@ -1149,7 +1151,40 @@ class C2spTlogReader(LogReader):
             ),
         )
 
+        self._record_history(result, context, bundle)
         return result
+
+    def _record_history(
+        self, history: _VerifiedHistory, context: _MigrationContext,
+        bundle: VerifiedC2spStreamBundle | None = None,
+    ) -> None:
+        if self._staged is None:
+            return
+        scope = current.get()
+        if scope is None or scope.closed:
+            raise C2spTlogVerificationError("discovery admission scope closed")
+        if context.depth == 0:
+            # Only the stitched lifecycle authorizes predecessors, not their retrieval.
+            scope.target = self.lr
+            scope.chain = {self.lr} | {
+                event.previous_log for event in history.events if isinstance(event, MigrationEvent)
+            }
+        latest_witness_ms = bundle._latest_witness_ms if bundle else self._latest_witness_ms
+        expiry = history.evidence_expires_at
+        age = (self._options.bundle_checkpoint_freshness_ms if expiry is not None
+               else self._options.checkpoint_freshness_ms)
+        witness_ms = history.checkpoint_witness_time.timestamp() * 1000
+
+        def check() -> None:
+            now = self._now_ms()
+            if latest_witness_ms > now + self._options.max_clock_skew_ms:
+                raise C2spTlogVerificationError("discovery witness time is in the future")
+            if age is not None and now - witness_ms > age:
+                raise C2spTlogVerificationError("discovery checkpoint is too stale")
+            if expiry is not None and now >= expiry.timestamp() * 1000:
+                raise C2spTlogVerificationError("discovery stream bundle is expired")
+
+        self._staged.evidence.append((self.lr, check))
 
     def _prepare_scan(
         self, evidence: StreamEvidence, context: _MigrationContext,
@@ -1187,6 +1222,8 @@ class C2spTlogReader(LogReader):
                 C2spLifecycleErrorCategory.INVALID_EVIDENCE,
             )
         _verified_complete_scan_entries(evidence)
+        if self._staged is not None:
+            self._latest_witness_ms = max(policy_result.accepted_witness_timestamps) * 1000
         return policy_result.checkpoint_witness_time
 
     def _scan_history_steps(
@@ -1221,6 +1258,7 @@ class C2spTlogReader(LogReader):
             ),
         )
 
+        self._record_history(result, context)
         return result
 
     def _verify_prior_history(

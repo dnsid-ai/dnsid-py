@@ -26,8 +26,11 @@ from ..models import (
 )
 from .canonical import canonical_bytes, parse_json_no_duplicate_members
 from .errors import (
+    C2spCheckpointConsistencyError,
+    C2spCheckpointStoreError,
     C2spLifecycleErrorCategory,
     C2spTlogResourceLimitError,
+    C2spTlogTransportError,
     C2spTlogVerificationError,
 )
 from .event_codec import (
@@ -202,7 +205,8 @@ def _verify_stream_lifecycle_steps(
                 if opts.signer_key is None or _migration_signed_by(candidate, opts.signer_key):
                     migration_results[id(event)] = yield event
             authenticated = _candidate_is_authenticated(candidate, authority, opts)
-        except C2spTlogResourceLimitError:
+        except (C2spTlogResourceLimitError, C2spCheckpointConsistencyError,
+                C2spCheckpointStoreError, C2spTlogTransportError):
             raise
         except Exception as exc:
             if not selected and isinstance(event, MigrationEvent):

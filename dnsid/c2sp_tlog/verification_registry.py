@@ -11,7 +11,7 @@ from ..registry import LogRegistry
 from .checkpoint_store import CheckpointStore, InMemoryCheckpointStore
 from .errors import C2spTlogError, C2spTlogParseError, C2spTlogVerificationError
 from .lr import checkpoint_origin, parse_c2sp_tlog_lr
-from .policy import normalized_origin_policy, parse_c2sp_policy_file
+from .policy import _policy_file_keys, normalized_origin_policy, parse_c2sp_policy_file
 from .reader import (
     C2spMigrationVerificationLimits,
     C2spTlogReader,
@@ -201,14 +201,9 @@ def create_c2sp_tlog_verification_registry(
         raise C2spTlogVerificationError("c2sp-tlog policy document must be UTF-8") from exc
     policy = parse_c2sp_policy_file(policy_text)
     if options.bundle_verifier_keys:
-        checkpoint_keys = []
         for origin in policy.origins:
-            origin_policy = normalized_origin_policy(policy, origin)
-            checkpoint_keys.extend(origin_policy.log_keys)
-            checkpoint_keys.extend(
-                key for key in policy.origins[origin].witness_keys if isinstance(key, SignedNoteKey)
-            )
-        _validate_direct_bundle_verifier_keys(bundle_keys, checkpoint_keys)
+            normalized_origin_policy(policy, origin)
+        _validate_direct_bundle_verifier_keys(bundle_keys, _policy_file_keys(policy))
     max_bundle_lifetime_ms = (
         options.max_bundle_lifetime_ms or _DEFAULT_MAX_BUNDLE_LIFETIME_MS
     )

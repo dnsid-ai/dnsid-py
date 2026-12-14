@@ -305,6 +305,13 @@ def parse_c2sp_policy_file(text: str) -> C2spTlogPolicy:
     return C2spTlogPolicy(origins=origins)
 
 
+def _policy_file_keys(policy: C2spTlogPolicy) -> list[SignedNoteKey]:
+    # Parsed files share one witness list across all logs, including unused witnesses.
+    witnesses = next(iter(policy.origins.values())).witness_keys
+    logs = [_as_key(k) for origin in policy.origins.values() for k in origin.log_keys]
+    return logs + [_as_key(k) for k in witnesses]
+
+
 def _as_key(k: SignedNoteKey | str) -> SignedNoteKey:
     return parse_signed_note_verifier_key(k) if isinstance(k, str) else k
 

@@ -258,7 +258,8 @@ def test_factory_rejects_invalid_configuration(
 
 
 @pytest.mark.parametrize("field", list(C2spResourceFetchGuarantees.__dataclass_fields__))
-def test_factory_eagerly_rejects_missing_fetcher_capability(field: str) -> None:
+@pytest.mark.parametrize("discovery", [None, True])
+def test_factory_eagerly_rejects_missing_fetcher_capability(field: str, discovery) -> None:
     class InsufficientFetcher(_Fetcher):
         def security_guarantees(self) -> C2spResourceFetchGuarantees:
             values = dict.fromkeys(
@@ -267,13 +268,15 @@ def test_factory_eagerly_rejects_missing_fetcher_capability(field: str) -> None:
             values[field] = False
             return C2spResourceFetchGuarantees(**values)
 
+    fetcher = InsufficientFetcher(b"unused")
     with pytest.raises(ArgumentError, match="lacks"):
         create_c2sp_tlog_verification_registry(
             C2spTlogVerificationOptions(
-                policy_document=_policy_document(),
-                resource_fetcher=InsufficientFetcher(b"unused"),
+                policy_document=None if discovery else _policy_document(),
+                discovery=discovery, max_bundle_lifetime_ms=60_000, resource_fetcher=fetcher,
             )
         )
+    assert not fetcher.calls
 
 
 def test_transport_config_reaches_built_in_fetcher() -> None:
