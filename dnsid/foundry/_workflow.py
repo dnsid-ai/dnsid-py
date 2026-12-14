@@ -183,7 +183,7 @@ def create(
                     )
                     remaining_seconds()
                     if (
-                        response.request_id != request_id
+                        (response.request_id is not None and response.request_id != request_id)
                         or (
                             operation.get("identityId")
                             and operation["identityId"] != response.agent_id
@@ -197,7 +197,7 @@ def create(
                         raise _BindingMismatch("Live replay changed its request or identity ID")
                     operation.update(
                         identityId=response.agent_id,
-                        requestId=response.request_id,
+                        requestId=request_id,
                         registryStatus=response.status,
                     )
                     if response.domain:
@@ -326,7 +326,7 @@ class FoundryIdentity:
                         operation["phase"] = "identity-known"
                         facade.save(key, operation)
                     delay = 1.0
-                    while not _publishable(registration):
+                    while registration.registry_status not in {"VERIFIED", "READY"}:
                         delay = _sleep(delay)
                         registration = facade.registration(operation)
                         facade.remember_registration(key, operation, registration)
@@ -1099,15 +1099,6 @@ def _registry_outcome(operation: dict[str, Any]) -> None:
         raise TerminalIdentity("terminal identities cannot be replaced", operation=operation)
     if state in {"ERROR", "REJECTED", "CANCELLED"}:
         raise WorkflowOutcome("registry workflow requires customer action", operation=operation)
-
-
-def _publishable(registration: AgentRegistration) -> bool:
-    # Live agents stay PROVISIONING until ISSUANCE is accepted, so publication
-    # configuration, not VERIFIED, marks the point where issuance can begin.
-    status = registration.registry_status
-    return status in {"VERIFIED", "READY"} or (
-        status == "PROVISIONING" and registration.publication_config is not None
-    )
 
 
 def _sleep(delay: float) -> float:

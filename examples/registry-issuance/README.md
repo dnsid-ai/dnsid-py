@@ -4,8 +4,7 @@ One program registers an Ed25519 operational key, countersigns ISSUANCE, submits
 it, and verifies the exact logged bytes and both lifecycle signatures.
 Use an unused FQDN for each new run. The registration remains on the server.
 
-[main.py](main.py) uses the same issuance calls for both APIs. Only registration
-needs a branch:
+[main.py](main.py) registers the agent with the selected API:
 
 ```python
 if args.api == "v1":
@@ -15,9 +14,11 @@ else:
     agent = registry.register_agent(request)
 ```
 
-The Python SDK requires a nonempty local issuance key for both APIs. It sends
-that key as an `Idempotency-Key` header only for v1; v2 uses exact-byte
-deduplication and status reconciliation instead.
+The example validates the decoded `issuance_entry` before countersigning.
+On v1 it uses the returned `issuance_idempotency_key` when present, separate
+from the creation key. If the entry is absent, it calls `prepare_issuance`.
+On v2 the entry is required at creation. Submit it during `PROVISIONING`;
+DNS publication follows submission.
 
 ## Run v2
 
@@ -71,7 +72,7 @@ issuance inclusion and both signatures verified: c2sp-tlog:...@...
 | Prefix | `/api/v1` | `/v2` |
 | Registration | This example sets `managed=True` and a creation key | Always registry-managed; no creation key |
 | Wire fields | `domain`, `public_key`, optional legacy selectors | `fqdn`, `public_key`, optional name and capabilities URL |
-| Preparation | Keyed `GET /agent/{fqdn}/tlog/issuance/prepare` | Unkeyed `GET /agent/{fqdn}/prepare/issuance` |
+| Preparation | Create response or keyed `GET /agent/{fqdn}/tlog/issuance/prepare` | Create response |
 | Submission | Keyed `POST /agent/{fqdn}/tlog/events` | Unkeyed `POST /agent/{fqdn}/events`; SDK reads status first |
 | Completed status | `READY` | `ACTIVE` |
 

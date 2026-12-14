@@ -17,8 +17,6 @@ from dnsid import (
     DNSidError,
     KeyRotationPreparationRequest,
     LiveAgentRegistrationInput,
-    LiveProofReissueRequest,
-    LiveProofRequest,
     RegistryClient,
     RegistryRevocationReason,
     VerificationCode,
@@ -31,7 +29,6 @@ from tests.test_registry_client import (
     _FAKE_API_KEY,
     _REGISTER_RESPONSE,
     _VALID_CANONICAL,
-    _live_challenge_response,
     _live_key,
 )
 
@@ -40,13 +37,12 @@ _ENTRY = b'{"event":"signed"}'
 _OPERATIONS = [
     ("register_agent", (AgentRegistrationInput(domain=_DOMAIN), "create-1")),
     ("register_live_agent", (LiveAgentRegistrationInput(public_key_jwk=_KEY), "live-1")),
+    ("register_live_agent", (LiveAgentRegistrationInput(public_key_jwk=_KEY),)),
+    ("register_live_agent", (LiveAgentRegistrationInput(_KEY, name="billing"), "new-key")),
     ("verify_agent", (_DOMAIN,)),
     ("revoke_agent", (_DOMAIN, "agent-123", RegistryRevocationReason.KEY_COMPROMISE)),
     ("retire_agent", (_DOMAIN, "agent-123")),
     ("cancel_agent", (_DOMAIN,)),
-    ("submit_challenge_signature", (_DOMAIN, "nonce", b"signature")),
-    ("submit_live_proof", (_DOMAIN, LiveProofRequest("live-1", "challenge", _KEY, "sig"))),
-    ("reissue_live_proof", (_DOMAIN, LiveProofReissueRequest("live-1", _KEY))),
     ("get_status", (_DOMAIN,)),
     ("get_agent_status", (_DOMAIN,)),
     ("get_organization_onboarding", ()),
@@ -70,13 +66,20 @@ def _response(request):
     if request.method == "GET":
         return httpx.Response(200, json={**_REGISTER_RESPONSE, "managed": "self", "dns_published": True})
     if path == "/api/v1/agent":
-        if json.loads(request.content).get("tier") == "live":
-            return httpx.Response(202, json=_live_challenge_response(_KEY))
+        body = json.loads(request.content)
+        if body.get("tier") == "live":
+            if body.get("name"):
+                return httpx.Response(200, json={
+                    "id": "agent-123", "status": "READY", "domain": _DOMAIN,
+                    "name": body["name"], "public_key": body["public_key"],
+                })
+            if "Idempotency-Key" not in request.headers:
+                return httpx.Response(201, json={"id": "agent-123", "status": "PENDING"})
+            return httpx.Response(202, headers={"Idempotency-Key": "live-1"}, json={
+                "request_id": "live-1", "agent_id": "agent-123", "status": "challenge_pending",
+                "issuance_entry": "e30=", "issuance_idempotency_key": "submit-1",
+            })
         return httpx.Response(201, json=_REGISTER_RESPONSE)
-    if path.endswith("/proof/reissue"):
-        return httpx.Response(202, json=_live_challenge_response(_KEY, domain=_DOMAIN))
-    if path.endswith("/proof"):
-        return httpx.Response(202, json={"request_id": "live-1", "agent_id": "agent-123", "status": "pending"})
     if path.endswith("/record"):
         return httpx.Response(200, json={"canonicalContent": _VALID_CANONICAL, "signingKid": "kid-1"})
     if path.endswith("/events"):

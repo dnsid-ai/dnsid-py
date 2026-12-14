@@ -111,9 +111,6 @@ The v1 routes are:
 
 * ``POST /api/v1/agent`` — register an agent
 * ``POST /api/v1/agent/{fqdn}/verify`` — request verification
-* ``POST /api/v1/agent/{fqdn}/challenge`` — submit the signed challenge nonce
-* ``POST /api/v1/agent/{fqdn}/proof`` — submit managed Live proof
-* ``POST /api/v1/agent/{fqdn}/proof/reissue`` — reissue managed Live proof
 * ``GET  /api/v1/agent/{fqdn}/status`` — fetch lifecycle state
 * ``POST /api/v1/agent/{fqdn}/record`` — fetch canonical record content
 * ``POST /api/v1/agent/{fqdn}/signature`` — submit signature for publication
@@ -126,8 +123,7 @@ Hosted mutation calls require owner credentials (an organization session or
 API key), supplied as ``api_key`` and sent as an ``Authorization: Bearer``
 header. Loopback registry calls do not require credentials. An agent bearer
 token is not sufficient. Legacy status reads are public, but Live status
-requires the same owner authentication because it
-may expose a proof challenge. A configured credential is sent on all reads.
+requires owner authentication. A configured credential is sent on all reads.
 The credential is never included in ``repr()``/``str()``, exceptions, or logs.
 Requests share a protected connection pool, including when transport settings
 are omitted. Every registry operation has an ``async_`` variant using
@@ -208,6 +204,9 @@ Omitted v1 selectors generate a sandbox name. The registry resolves hosting;
 an exact domain does not imply client-controlled publication. Explicit
 legacy selectors are sent unchanged. Managed Live uses register_live_agent.
 A v1 idempotency key is transport metadata; retain the same request and key.
+Managed v1 creation may include issuance_entry and issuance_idempotency_key.
+v2 creation requires issuance_entry. Validate these prepared bytes against
+the intended identity and keys before countersigning.
 
 v2 requires domain and public_key_jwk, rejects an idempotency key, and
 accepts HTTP 201 or a pre-issuance HTTP 200 replay. Replay must retain the
@@ -231,22 +230,22 @@ Async variant of `register_agent` with the same validation and errors.
 ### `register_live_agent`
 
 ```python
-RegistryClient.register_live_agent(input: LiveAgentRegistrationInput, idempotency_key: str) -> LiveProvisioningResponse
+RegistryClient.register_live_agent(input: LiveAgentRegistrationInput, idempotency_key: str | None = None) -> LiveProvisioningResponse
 ```
 
 Start managed Live registration and return the assigned identity.
 
-``POST /api/v1/agent`` sends fixed ``tier="live"`` and ``managed=true``
-discriminators. No registration nonce/proof exchange is needed: continue
-from `LiveProvisioningResponse.agent_id` and ``domain`` to bilateral
-ISSUANCE. ``challenge`` and ``challenge_message`` are optional compatibility
-metadata from older registries and are not validated unless they are the
-only source of the domain.
+Hosted v1 accepts HTTP 201 or 202. Supply an optional Idempotency-Key
+for replay; keyed creation requires an exact response header echo.
+HTTP 200 identifies an existing named agent with the same operational
+key, even without an echo. Never retry an uncertain unkeyed creation.
+Read authenticated status once domain is assigned. At VERIFIED, validate
+and countersign ISSUANCE; at READY, recover the accepted entry.
 
 ### `async_register_live_agent`
 
 ```python
-RegistryClient.async async_register_live_agent(input: LiveAgentRegistrationInput, idempotency_key: str) -> LiveProvisioningResponse
+RegistryClient.async async_register_live_agent(input: LiveAgentRegistrationInput, idempotency_key: str | None = None) -> LiveProvisioningResponse
 ```
 
 Async variant of `register_live_agent` with the same validation and errors.
@@ -345,89 +344,6 @@ RegistryClient.async async_cancel_agent(domain: str, agent_id: str = '') -> Life
 ```
 
 Async variant of `cancel_agent` with the same validation and errors.
-
-### `submit_challenge_signature`
-
-```python
-RegistryClient.submit_challenge_signature(domain: str, nonce: str, signature: bytes | str) -> LifecycleResult
-```
-
-Submit the signed verification challenge to prove key possession.
-
-``POST /api/v1/agent/{domain}/challenge``
-
-During the ``VERIFICATION`` lifecycle state the registry exposes a
-challenge nonce on the status document (``raw["challenge"]``).  The
-agent signs the base64url-decoded nonce bytes with its active signing
-key and submits the signature here.  The registry accepts the
-challenge and completes verification asynchronously; use
-`wait_for_status` with ``target_state="VERIFIED"`` afterwards.
-The nonce is single-use — a fresh one must be fetched before retrying.
-
-**Arguments:**
-
-- `domain` (`str`): Agent FQDN.
-- `nonce` (`str`): Challenge nonce exactly as returned by the status endpoint.
-- `signature` (`bytes | str`): Raw signature bytes (base64url-encoded automatically), or an already base64url-encoded signature string.
-
-### `async_submit_challenge_signature`
-
-```python
-RegistryClient.async async_submit_challenge_signature(domain: str, nonce: str, signature: bytes | str) -> LifecycleResult
-```
-
-Async variant of `submit_challenge_signature`.
-
-### `submit_live_proof`
-
-```python
-RegistryClient.submit_live_proof(domain: str, request: LiveProofRequest) -> LiveProofResponse
-```
-
-Submit signed proof for managed Live provisioning.
-
-.. deprecated:: 0.38
-    The registry no longer needs a registration proof; continue from the
-    assigned identity to ISSUANCE. Removal is tracked by dnsid#3638.
-
-``POST /api/v1/agent/{domain}/proof`` requires owner/session/API-key
-credentials, not an agent bearer token. ``request.request_id`` is sent
-as the required ``Idempotency-Key`` header.
-
-### `async_submit_live_proof`
-
-```python
-RegistryClient.async async_submit_live_proof(domain: str, request: LiveProofRequest) -> LiveProofResponse
-```
-
-Async variant of `submit_live_proof` with the same validation and errors.
-
-### `reissue_live_proof`
-
-```python
-RegistryClient.reissue_live_proof(domain: str, request: LiveProofReissueRequest) -> LiveProofReissueResponse
-```
-
-Request a replacement challenge for an expired managed Live proof.
-
-.. deprecated:: 0.38
-    The registry no longer needs a registration proof; continue from the
-    assigned identity to ISSUANCE. Removal is tracked by dnsid#3638.
-
-``POST /api/v1/agent/{domain}/proof/reissue`` requires owner/session/API-key
-credentials, not an agent bearer token. ``request.request_id`` is sent
-as the required ``Idempotency-Key`` header. The original public key is
-validated locally and binds the replacement transcript, but is not sent.
-The replacement challenge supersedes every earlier challenge; only the
-latest message may be signed.
-
-### `async_reissue_live_proof`
-
-```python
-RegistryClient.async async_reissue_live_proof(domain: str, request: LiveProofReissueRequest) -> LiveProofReissueResponse
-```
-
-Async variant of `reissue_live_proof` with the same validation and errors.
 
 ### `get_status`
 
@@ -766,6 +682,10 @@ from dnsid import AgentRegistration
 
 Agent registration record returned by the registry.
 
+On creation, issuance_entry holds the exact decoded preparation bytes.
+An empty value means no preparation was returned. Only v1 can supply an
+issuance_idempotency_key for submission.
+
 ## `ListAgentsOptions`
 
 ```python
@@ -800,59 +720,17 @@ from dnsid import LiveAgentRegistrationInput
 
 Input for the dedicated managed Live registration operation.
 
-## `LiveChallengeTranscript`
-
-```python
-from dnsid import LiveChallengeTranscript
-```
-
-Validated transcript encoded by a deprecated managed Live proof challenge.
-
 ## `LiveProvisioningResponse`
 
 ```python
 from dnsid import LiveProvisioningResponse
 ```
 
-Assigned identity returned when managed Live provisioning starts.
+Live identity and optional untrusted ISSUANCE preparation, not acceptance.
 
-``challenge``, ``challenge_message`` and ``challenge_transcript`` are deprecated
-compatibility metadata. No registration proof is required.
-
-## `LiveProofRequest`
-
-```python
-from dnsid import LiveProofRequest
-```
-
-Deprecated signed proof for managed Live registration (no longer required).
-
-## `LiveProofResponse`
-
-```python
-from dnsid import LiveProofResponse
-```
-
-Deprecated handoff status returned after managed Live proof.
-
-## `LiveProofReissueRequest`
-
-```python
-from dnsid import LiveProofReissueRequest
-```
-
-Deprecated request for a replacement managed Live proof challenge.
-
-The original public key is local validation context and is not sent to the
-registry.
-
-## `LiveProofReissueResponse`
-
-```python
-from dnsid import LiveProofReissueResponse
-```
-
-Deprecated replacement challenge returned for an expired managed Live proof.
+request_id is absent for unkeyed creation or convergence without a key echo.
+An empty domain means assignment is pending. Validate issuance_entry before
+countersigning and use issuance_idempotency_key for its submission when present.
 
 ## `LifecycleResult`
 
@@ -860,9 +738,7 @@ Deprecated replacement challenge returned for an expired managed Live proof.
 from dnsid import LifecycleResult
 ```
 
-Lifecycle transition result.
-
-Returned by registry mutation endpoints such as ``submit_challenge_signature``.
+Lifecycle transition result returned by registry mutations.
 
 ## `RegistryAgentStatus`
 

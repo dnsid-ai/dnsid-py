@@ -1023,22 +1023,22 @@ loopback registry does not require a credential. An agent
 bearer token is not sufficient. This also applies to `prepare_key_rotation()`
 and the other transparency-log preparation operations.
 
-Self-managed agents prove key possession through a challenge handshake: after
-`verify_agent()`, the status document exposes a single-use nonce
-(`get_agent_status(domain).raw["challenge"]`); sign the base64url-decoded nonce
-bytes with the active key and submit via
-`submit_challenge_signature(domain, nonce, signature)`, then poll with
-`wait_for_status(domain, target_state="VERIFIED")`. See
-[examples/a2a/startup.py](https://github.com/dnsid-ai/dnsid-py/blob/main/examples/a2a/startup.py) for the complete
-register → verify → challenge → publish sequence.
+For hosted v1 Live, call `register_live_agent(input, idempotency_key=...)`
+with the agent's public key. Keep the private key with the agent. The key
+argument is optional for a single create. Do not retry an uncertain result
+without a key. Keyed HTTP 201 and 202 responses must echo the key exactly.
+HTTP 200 can identify an existing agent without an echo if the name and
+operational key match. Compare the returned ID and domain with any saved values.
 
-Managed Live uses the separate `register_live_agent()` operation. It returns the
-assigned `agent_id` and `domain`; continue from that identity to bilateral
-ISSUANCE. Live registration no longer needs a nonce/proof exchange, so do not sign
-`challenge_message`. The agent stays `PROVISIONING` until ISSUANCE is accepted.
-`submit_live_proof()` and `reissue_live_proof()` are deprecated, emit
-`DeprecationWarning`, and will be removed with the registry routes
-(Identity-Digital/dnsid#3638).
+Read authenticated status after domain assignment. Foundry waits for `VERIFIED`
+before ISSUANCE, even if publication configuration is available earlier. At
+`READY`, recover the accepted entry. On v2, countersign during `PROVISIONING`;
+DNS publication follows submission.
+
+Managed creation can return `issuance_entry` and a separate v1 submission key,
+`issuance_idempotency_key`. Validate the prepared bytes before signing. See
+[the issuance example](examples/registry-issuance/). Foundry uses its own
+durable preparation key.
 
 Live status requires owner/session/API-key authentication; only legacy status is
 public. Calling a hosted mutation without
