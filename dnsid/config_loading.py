@@ -63,14 +63,12 @@ class LogTrust:
 
     managed: bool | None = None
     """``True`` selects the embedded DNSid-managed trust catalog."""
-    profile: C2spTlogTrustProfile | None = None
-    """Single-profile shorthand for existing callers."""
+    profiles: list[C2spTlogTrustProfile] | None = None
+    """Exact log trust profiles, optionally added to the managed catalog."""
     policy_document: bytes | None = None
     """Independently trusted C2SP ``tlog-policy`` bytes."""
     policy_url: str | None = None
     """Independently trusted C2SP ``tlog-policy`` HTTPS URL."""
-    profiles: list[C2spTlogTrustProfile] | None = None
-    """Exact log trust profiles, optionally added to the managed catalog."""
     discovery: bool | None = None
     """Trust the profile served by the authenticated record's HTTPS log."""
 
@@ -234,15 +232,13 @@ def load_file(path: Path | str) -> LoadedConfig:
     if "logTrust" in root:
         trust = _object(root["logTrust"], f"{source}: logTrust")
         _reject_unknown(trust, f"{source}: logTrust",
-                        ("managed", "profiles", "profile", "discovery", "policyUrl"))
+                        ("managed", "profiles", "discovery", "policyUrl"))
         documents = _typed(trust, "profiles", list, f"{source}: logTrust")
         if documents == []:
             raise ArgumentError("logTrust.profiles must be nonempty")
         loaded.log_trust = LogTrust(
             managed=_typed(trust, "managed", bool, f"{source}: logTrust"),
             discovery=_typed(trust, "discovery", bool, f"{source}: logTrust"),
-            profile=_parse_profile(json.dumps(trust["profile"]).encode())
-            if "profile" in trust else None,
             profiles=[_parse_profile(json.dumps(doc).encode()) for doc in documents]
             if documents else None,
             policy_url=_typed(trust, "policyUrl", str, f"{source}: logTrust"),
@@ -604,7 +600,6 @@ def _log_registry_from_trust(trust: LogTrust, transport: TransportConfig) -> Log
         return registry
     return create_c2sp_tlog_verification_registry(
         C2spTlogVerificationOptions(
-            trust_profile=trust.profile,
             trust_profiles=trust.profiles,
             discovery=trust.discovery,
             policy_document=trust.policy_document,

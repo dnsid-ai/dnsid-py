@@ -110,7 +110,7 @@ class Discovery:
             session.catalog[key] = create_c2sp_tlog_verification_registry(
                 replace(
                     self.options,
-                    trust_profile=profile,
+                    trust_profiles=[profile],
                     trusted_checkpoint_store=store,
                 )
             )

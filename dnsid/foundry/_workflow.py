@@ -725,7 +725,11 @@ class _Foundry:
         ):
             raise _BindingMismatch("configured account differs from the saved operation")
         trust = self.trust_document()
-        if "logTrust" in operation and trust and operation["logTrust"] != trust:
+        saved = operation.get("logTrust")
+        # Operations started before the catalog change stored a single profile.
+        if isinstance(saved, dict) and set(saved) == {"profile"}:
+            saved = {"profiles": [saved["profile"]]}
+        if "logTrust" in operation and trust and saved != trust:
             raise _BindingMismatch("configured log trust differs from the saved operation")
 
     def open_provider(self, operation: dict[str, Any]) -> None:
@@ -832,8 +836,11 @@ class _Foundry:
             result["policyUrl"] = trust.policy_url
         if trust.policy_document is not None:
             result["policyDocument"] = b64url_encode(trust.policy_document)
-        if trust.profile is not None:
-            profile = trust.profile
+        if trust.discovery is not None:
+            result["discovery"] = trust.discovery
+        if trust.profiles is not None:
+            result["profiles"] = []
+        for profile in trust.profiles or ():
             keys = []
             for key in profile.bundle_verifier_keys:
                 encoded = base64.b64encode((key.signature_type or b"") + key.key_bytes).decode()
@@ -842,13 +849,13 @@ class _Foundry:
                     if key.key_id
                     else (f"{key.name} {encoded}")
                 )
-            result["profile"] = {
+            result["profiles"].append({
                 "version": profile.version,
                 "scope": profile.scope,
                 "log_prefix": profile.log_prefix,
                 "tlog_policy": profile.policy_document.decode("utf-8"),
                 "bundle_verifier_keys": keys,
-            }
+            })
         return result
 
     @contextmanager

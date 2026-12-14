@@ -885,7 +885,10 @@ The policy URL is independently trusted caller configuration and is never
 derived from an unverified identity record, its `lr`, or its log prefix. Pass
 trusted policy bytes with `policy_document` instead when appropriate.
 
-For several operators, pass a nonempty list of parsed profiles as
+The profile options now require a nonempty list, even for one log. Replace
+`trust_profile=profile` with `trust_profiles=[profile]`, `LogTrust(profile=profile)`
+with `LogTrust(profiles=[profile])`, and `logTrust.profile` with a
+`logTrust.profiles` array. For multiple logs, pass the parsed profiles as
 `C2spTlogVerificationOptions(trust_profiles=profiles, max_bundle_lifetime_ms=600_000)`.
 Each reference must match the exact scope and canonical log prefix of one
 profile. Duplicate selectors and checkpoint origins are invalid. Profiles with

@@ -104,7 +104,7 @@ def test_profile_accepts_rotation_keys_and_constrains_registry() -> None:
     assert len(profile.bundle_verifier_keys) == 2
     registry = create_c2sp_tlog_verification_registry(
         C2spTlogVerificationOptions(
-            trust_profile=profile, max_bundle_lifetime_ms=300_000
+            trust_profiles=[profile], max_bundle_lifetime_ms=300_000
         )
     )
     reader = registry.new_reader("c2sp-tlog:public:https://log.example#stream")
@@ -115,7 +115,7 @@ def test_profile_accepts_rotation_keys_and_constrains_registry() -> None:
     with pytest.raises(ArgumentError, match="exactly one"):
         create_c2sp_tlog_verification_registry(
             C2spTlogVerificationOptions(
-                trust_profile=profile,
+                trust_profiles=[profile],
                 policy_document=profile.policy_document,
                 max_bundle_lifetime_ms=300_000,
             )
@@ -123,14 +123,14 @@ def test_profile_accepts_rotation_keys_and_constrains_registry() -> None:
     with pytest.raises(ArgumentError, match="mutually exclusive"):
         create_c2sp_tlog_verification_registry(
             C2spTlogVerificationOptions(
-                trust_profile=profile,
+                trust_profiles=[profile],
                 bundle_verifier_keys=[],
                 max_bundle_lifetime_ms=300_000,
             )
         )
     with pytest.raises(ArgumentError, match="max_bundle_lifetime_ms"):
         create_c2sp_tlog_verification_registry(
-            C2spTlogVerificationOptions(trust_profile=profile)
+            C2spTlogVerificationOptions(trust_profiles=[profile])
         )
 
 

@@ -750,7 +750,7 @@ from dnsid.c2sp_tlog import C2spTlogVerificationOptions
 
 Configure `create_c2sp_tlog_verification_registry`.
 
-Choose `discovery`, `trust_profiles` (or a single `trust_profile`),
+Choose `discovery`, `trust_profiles`,
 `policy_document`, or `policy_url`. A policy URL is independently trusted caller
 configuration and is never inferred from an identity record or log prefix.
 

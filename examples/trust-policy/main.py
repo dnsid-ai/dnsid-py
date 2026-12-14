@@ -24,7 +24,7 @@ def main() -> None:
     domain, profile_path, governance_id, thumbprint = sys.argv[1:]
     profile = parse_c2sp_tlog_trust_profile(Path(profile_path).read_bytes())
     registry = create_c2sp_tlog_verification_registry(C2spTlogVerificationOptions(
-        trust_profile=profile,
+        trust_profiles=[profile],
         checkpoint_freshness_ms=10 * 60_000,
         max_bundle_lifetime_ms=5 * 60_000,
     ))

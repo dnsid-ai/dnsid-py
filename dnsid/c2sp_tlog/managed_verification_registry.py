@@ -240,7 +240,7 @@ def _create_dnsid_managed_verification_registry(
             if (profile.scope, profile.log_prefix) != selector:
                 raise C2spTlogParseError("DNSid managed trust profile selector mismatch")
             verification_options = C2spTlogVerificationOptions(
-                trust_profile=profile,
+                trust_profiles=[profile],
                 resource_fetcher=fetcher,
                 trusted_checkpoint_store=store,
                 checkpoint_freshness_ms=_MANAGED_FRESHNESS_MS,

@@ -613,9 +613,10 @@ def test_discovery_config_requires_explicit_exclusive_opt_in(tmp_path):
         assert reader._discovery.options.max_bundle_lifetime_ms == 600_000
 
 
-def test_file_loader_inline_profile_is_parsed(tmp_path):
+def test_file_loader_rejects_singular_profile(tmp_path):
     path = _write_file(tmp_path, {"logTrust": {"profile": json.loads(_trust_profile_document())}})
-    assert load_file(path).log_trust.profile.log_prefix == "https://log.example"
+    with pytest.raises(ArgumentError, match="profile"):
+        load_file(path)
 
 
 @pytest.mark.parametrize(
