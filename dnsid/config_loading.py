@@ -56,7 +56,7 @@ if TYPE_CHECKING:
 class LogTrust:
     """Lifecycle-log trust used to build ``deps.log_registry`` when the caller supplies none.
 
-    Exactly one variant must be set when :func:`construct_identity_manager` uses it. Under
+    Choose one variant, or combine managed trust with additional profiles. Under
     :func:`merge_loaded_config` the section is replaced as a whole when the overlay sets any
     variant.
     """
@@ -64,11 +64,15 @@ class LogTrust:
     managed: bool | None = None
     """``True`` selects the embedded DNSid-managed trust catalog."""
     profile: C2spTlogTrustProfile | None = None
-    """Parsed ``dnsid-c2sp-tlog-trust-profile@v1`` document."""
+    """Single-profile shorthand for existing callers."""
     policy_document: bytes | None = None
     """Independently trusted C2SP ``tlog-policy`` bytes."""
     policy_url: str | None = None
     """Independently trusted C2SP ``tlog-policy`` HTTPS URL."""
+    profiles: list[C2spTlogTrustProfile] | None = None
+    """Exact log trust profiles, optionally added to the managed catalog."""
+    discovery: bool | None = None
+    """Trust the profile served by the authenticated record's HTTPS log."""
 
 
 @dataclass
@@ -138,6 +142,15 @@ _IDENTITY_VARIABLES = {
 }
 
 
+def _parse_profile(data: bytes) -> C2spTlogTrustProfile:
+    from .c2sp_tlog import C2spTlogError, parse_c2sp_tlog_trust_profile
+
+    try:
+        return parse_c2sp_tlog_trust_profile(data)
+    except C2spTlogError as exc:
+        raise ArgumentError(f"invalid log trust profile: {exc}") from exc
+
+
 def load_environment(env: Mapping[str, str] | None = None) -> LoadedConfig:
     """Read the ``DNSID_*`` environment schema into a :class:`LoadedConfig`.
 
@@ -171,11 +184,7 @@ def load_environment(env: Mapping[str, str] | None = None) -> LoadedConfig:
 
     policy_file = get("DNSID_LOG_POLICY_FILE")
     profile_file = get("DNSID_LOG_TRUST_PROFILE_FILE")
-    profile = None
-    if profile_file:
-        from .c2sp_tlog import parse_c2sp_tlog_trust_profile
-
-        profile = parse_c2sp_tlog_trust_profile(Path(profile_file).read_bytes())
+    profiles = [_parse_profile(Path(profile_file).read_bytes())] if profile_file else None
 
     return LoadedConfig(
         dnsid=DnsidConfig(
@@ -188,7 +197,7 @@ def load_environment(env: Mapping[str, str] | None = None) -> LoadedConfig:
             ),
         ),
         log_trust=LogTrust(
-            profile=profile,
+            profiles=profiles,
             policy_document=Path(policy_file).read_bytes() if policy_file else None,
             policy_url=get("DNSID_LOG_POLICY_URL"),
         ),
@@ -224,20 +233,24 @@ def load_file(path: Path | str) -> LoadedConfig:
 
     if "logTrust" in root:
         trust = _object(root["logTrust"], f"{source}: logTrust")
-        _reject_unknown(trust, f"{source}: logTrust", ("managed", "profile", "policyUrl"))
-        profile = None
-        if "profile" in trust:
-            from .c2sp_tlog import parse_c2sp_tlog_trust_profile
-
-            document = _object(trust["profile"], f"{source}: logTrust.profile")
-            profile = parse_c2sp_tlog_trust_profile(json.dumps(document).encode())
+        _reject_unknown(trust, f"{source}: logTrust",
+                        ("managed", "profiles", "profile", "discovery", "policyUrl"))
+        documents = _typed(trust, "profiles", list, f"{source}: logTrust")
+        if documents == []:
+            raise ArgumentError("logTrust.profiles must be nonempty")
         loaded.log_trust = LogTrust(
             managed=_typed(trust, "managed", bool, f"{source}: logTrust"),
-            profile=profile,
+            discovery=_typed(trust, "discovery", bool, f"{source}: logTrust"),
+            profile=_parse_profile(json.dumps(trust["profile"]).encode())
+            if "profile" in trust else None,
+            profiles=[_parse_profile(json.dumps(doc).encode()) for doc in documents]
+            if documents else None,
             policy_url=_typed(trust, "policyUrl", str, f"{source}: logTrust"),
         )
         if not _has_trust(loaded.log_trust):
-            raise ArgumentError(f"{source}: logTrust requires one of managed, profile, policyUrl")
+            raise ArgumentError(
+                f"{source}: logTrust requires one of discovery, managed, profiles, policyUrl"
+            )
 
     if "registry" in root:
         registry = _object(root["registry"], f"{source}: registry")
@@ -569,9 +582,9 @@ def _log_registry_from_trust(trust: LogTrust, transport: TransportConfig) -> Log
     )
 
     variants = [f.name for f in fields(trust) if getattr(trust, f.name) is not None]
-    if len(variants) != 1:
+    if len(variants) != 1 and set(variants) != {"managed", "profiles"}:
         raise ArgumentError(
-            "log_trust requires exactly one of managed, profile, policy_document, "
+            "log_trust requires exactly one of discovery, managed, profiles, policy_document, "
             f"policy_url; got {variants or 'none'}"
         )
     if trust.managed is not None:
@@ -582,7 +595,7 @@ def _log_registry_from_trust(trust: LogTrust, transport: TransportConfig) -> Log
         fetcher = SafeC2spResourceFetcher(transport_config=transport)
         try:
             registry = create_dnsid_managed_verification_registry(DnsidManagedVerificationOptions(
-                resource_fetcher=fetcher,
+                resource_fetcher=fetcher, additional_profiles=trust.profiles,
             ))
         except BaseException:
             fetcher.close()
@@ -592,6 +605,8 @@ def _log_registry_from_trust(trust: LogTrust, transport: TransportConfig) -> Log
     return create_c2sp_tlog_verification_registry(
         C2spTlogVerificationOptions(
             trust_profile=trust.profile,
+            trust_profiles=trust.profiles,
+            discovery=trust.discovery,
             policy_document=trust.policy_document,
             policy_url=trust.policy_url,
             transport_config=transport,

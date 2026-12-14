@@ -883,11 +883,15 @@ registry = create_c2sp_tlog_verification_registry(
 
 The policy URL is independently trusted caller configuration and is never
 derived from an unverified identity record, its `lr`, or its log prefix. Pass
-trusted policy bytes with `policy_document` instead when appropriate. The
-factory uses verified per-domain stream bundles when configured with a trust
-profile, falling back to its bounded complete scanner when the bundle endpoint
-is unavailable or a valid newer bundle needs raw consistency evidence. The
-complete scan must prove both the stored and bundle checkpoint roots.
+trusted policy bytes with `policy_document` instead when appropriate.
+
+For several operators, pass a nonempty list of parsed profiles as
+`C2spTlogVerificationOptions(trust_profiles=profiles, max_bundle_lifetime_ms=600_000)`.
+Each reference must match the exact scope and canonical log prefix of one
+profile. Duplicate selectors and checkpoint origins are invalid. Profiles with
+no bundle keys use the bounded scanner. Profiles with keys prefer signed
+bundles and can fall back to scanning on endpoint unavailability. A failed
+consistency check always stops verification.
 
 For an explicit application decision to trust DNSid-managed logs,
 use the separately named managed factory:
@@ -903,6 +907,20 @@ references to `https://log.dev.dnsid.ai`, `https://log.dnsid.ai`,
 `https://log.partners.dnsid.ai`, `https://log.stg.dnsid.ai`, `https://log.dev.knownsystems.ai`,
 `https://log.stg.knownsystems.ai`, or `https://log.knownsystems.ai`; unknown scopes and prefixes fail closed. Every
 managed log prefers verified signed stream bundles with bounded raw-scan fallback. The generic factory never selects these roots.
+
+To extend the managed catalog, pass
+`DnsidManagedVerificationOptions(additional_profiles=profiles)`. A caller
+profile cannot override a managed entry. In deployment files, set
+`logTrust.profiles` to an array of profile documents and optionally set
+`logTrust.managed` to `true`.
+
+For deployments that trust the log selected by each authenticated record,
+use `{"logTrust": {"discovery": true}}` or
+`C2spTlogVerificationOptions(discovery=True, max_bundle_lifetime_ms=600_000)`.
+This separate mode fetches `<log-prefix>/dnsid-trust-profile` over HTTPS on
+each uncached verification. The endpoint can change the keys and policy.
+Review [discovery risks and storage limits](docs/security.md#transparency-log-trust-and-recovery)
+before enabling it. Pinned and managed registries never fall back to discovery.
 
 Both factories use a restart-ephemeral in-memory checkpoint store
 by default; inject a durable `CheckpointStore` when rollback protection must
@@ -1160,7 +1178,7 @@ with ordinary identity fields, including the `DNSID_DOMAIN` and
 | `DNSID_DOMAIN`, `DNSID_GOVERNANCE_ID`, `DNSID_STATUS_URL`, `DNSID_LOG_REF`, `DNSID_EK_URL`, `DNSID_KU_URL`, `DNSID_PUBLISH_PROFILE`, `DNSID_CAPABILITIES_URL` | `dnsid.identity.*` |
 | `DNSID_DNSSEC_MODE` | `dnsid.verification.dnssec_mode` (`auto`, `validated`, `required`) |
 | `DNSID_DNS_SERVER`, `DNSID_CA_BUNDLE`, `DNSID_PRIVATE_HOSTS` (comma-separated) | `dnsid.transport.*` |
-| `DNSID_LOG_POLICY_URL`, `DNSID_LOG_POLICY_FILE`, `DNSID_LOG_TRUST_PROFILE_FILE` | `log_trust` (exactly one variant; `{"managed": true}` is file/code only) |
+| `DNSID_LOG_POLICY_URL`, `DNSID_LOG_POLICY_FILE`, `DNSID_LOG_TRUST_PROFILE_FILE` | `log_trust` (a profile file supplies a one-entry catalog; managed and discovery modes require file or code configuration) |
 | `DNSID_REGISTRY_URL` | `registry.registry_url` |
 | `DNSID_API_KEY` | Read directly by `registry_client_from_environment()`; never included in loaded configuration |
 | `DNSID_CONFIG_DIR`, `DNSID_KEY_STORE` | `key_source.cli_directory`, `key_source.key_store_path` |

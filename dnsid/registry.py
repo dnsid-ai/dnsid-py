@@ -39,6 +39,7 @@ class LogRegistry:
 
     def __init__(self) -> None:
         """Initialize an empty registry with no registered log method factories."""
+        self._requires_isolation = False
         self._factories: dict[str, LogReaderFactory] = {}
         self._owned_resources: list[_OwnedResource] = []
 

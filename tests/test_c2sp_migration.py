@@ -385,6 +385,82 @@ def _history(logs: _Logs, destination: str, **kwargs):
     return reader, reader.rebuild_history(_DOMAIN), fetcher
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["catalog", "managed", "discovery"])
+@pytest.mark.parametrize("bundles", [False, True])
+async def test_cross_operator_migration(mode, bundles):
+    from dnsid.c2sp_tlog import (
+        DnsidManagedVerificationOptions,
+        InMemoryCheckpointStore,
+        create_dnsid_managed_verification_registry,
+        parse_c2sp_tlog_trust_profile,
+    )
+
+    logs = _Logs.create()
+    first = logs.issuance("first")
+    destination = logs.migration("second", first, 0)
+    resources = {}
+    profiles = []
+    for lr, entries in logs.entries.items():
+        ref = parse_c2sp_tlog_lr(lr)
+        prefix = ref.log_prefix
+        log, witness, signer = (ed25519.Ed25519PrivateKey.generate() for _ in range(3))
+        policy = (
+            "log " + _verifier_key(ref.origin, b"\x01", log) + " https://ignored.example\n"
+            "witness w " + _verifier_key("migration-witness", b"\x04", witness) + "\nquorum w\n"
+        )
+        checkpoint = _checkpoint(ref.origin, entries, log, witness)
+        keys = []
+        if bundles:
+            name = "dnsid-stream-bundle"
+            raw = signer.public_key().public_bytes_raw()
+            kid = hashlib.sha256(name.encode() + b"\n\x01" + raw).digest()[:4]
+            key = SignedNoteKey(name, raw, key_id=kid, signature_type=b"\x01")
+            keys.append(_verifier_key(name, b"\x01", signer).replace("00000000", kid.hex()))
+            resources[f"{prefix}/streams/{_DOMAIN}?format=bundle"] = _bundle(
+                lr, entries, checkpoint, policy.encode(), signer, key,
+            )
+        else:
+            resources[f"{prefix}/checkpoint"] = checkpoint
+            resources[f"{prefix}/tile/entries/000.p/1"] = encode_entry_bundle(entries)
+        document = canonical_bytes({
+            "version": 1, "scope": ref.scope, "log_prefix": prefix,
+            "tlog_policy": policy, "bundle_verifier_keys": keys,
+        })
+        profiles.append(parse_c2sp_tlog_trust_profile(document))
+        if mode == "discovery":
+            resources[f"{prefix}/dnsid-trust-profile"] = document
+
+    fetcher = _Fetcher(resources)
+    store = InMemoryCheckpointStore()
+    if mode == "managed":
+        registry = create_dnsid_managed_verification_registry(DnsidManagedVerificationOptions(
+            resource_fetcher=fetcher, trusted_checkpoint_store=store, additional_profiles=profiles,
+        ))
+    else:
+        registry = create_c2sp_tlog_verification_registry(C2spTlogVerificationOptions(
+            discovery=True if mode == "discovery" else None,
+            trust_profiles=profiles if mode == "catalog" else None,
+            resource_fetcher=fetcher, trusted_checkpoint_store=store,
+            max_bundle_lifetime_ms=60_000, require_stream_bundle=bundles,
+        ))
+    reader = registry.new_reader(destination)
+    assert not fetcher.calls
+    if mode == "discovery":
+        await reader.async_preload_history(_DOMAIN, logs.entity_key)
+        assert all(store.get(name + ".example") is None for name in ("first", "second"))
+        fetcher.calls.clear()
+    await reader.async_verify_bilateral_binding(
+        SimpleNamespace(identity_fqdn=_DOMAIN, gi="example"), logs.entity_key, logs.operational_key,
+    )
+    assert sorted(fetcher.calls) == sorted(resources)
+    assert len(await reader.async_rebuild_history(_DOMAIN)) == 2
+    for name in ("first", "second"):
+        assert store.get(name + ".example").discovery_scope == (
+            "testnet" if mode == "discovery" else None
+        )
+
+
 def test_factory_recursively_verifies_single_and_nested_migrations() -> None:
     logs = _Logs.create()
     first = logs.issuance("first")

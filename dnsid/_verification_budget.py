@@ -111,6 +111,16 @@ def detached_budget(timeout: float) -> Iterator[None]:
         _budget.reset(token)
 
 
+@contextmanager
+def track_verification_work(track: Callable[[Future[Any]], None]) -> Iterator[None]:
+    """Keep private async work drainable after its caller is cancelled."""
+    token = _background_work.set(track)
+    try:
+        yield
+    finally:
+        _background_work.reset(token)
+
+
 def verification_work_context(
     track_work: Callable[[Future[Any]], None], *, independent: bool = False,
 ) -> contextvars.Context:

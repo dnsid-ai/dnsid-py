@@ -30,6 +30,7 @@ import dns.exception
 import dns.resolver
 import httpx
 
+from ._admission import RequiresIsolation, admission
 from ._async_client_pool import _AsyncClientPool
 from ._verification_budget import (
     async_run_concurrently,
@@ -37,6 +38,7 @@ from ._verification_budget import (
     async_wait_for_verification,
     remaining_seconds,
     run_concurrently,
+    track_verification_work,
     verification_operation,
     verification_work_context,
     wait_for_verification,
@@ -229,6 +231,7 @@ class IdentityManager:
         self._verification_only = identity is None
         self._entity_key_provider = deps.entity_key_provider
         self._log_registry = deps.log_registry
+        self._isolate_logs = getattr(deps.log_registry, "_requires_isolation", False) is True
         self._owned_log_registry: LogRegistry | None = None
         self._transport_config = config.transport
 
@@ -1542,8 +1545,13 @@ class IdentityManager:
         """
         with self._verification_call():
             domain = normalize_fqdn(domain)
-            result = await self._async_reusable_verification(domain)
-            return self._accept_verification(domain, result, peer_cert, acceptance=True)
+            if not self._isolate_logs:
+                try:
+                    result = await self._async_reusable_verification(domain)
+                    return self._accept_verification(domain, result, peer_cert, acceptance=True)
+                except RequiresIsolation:
+                    self._isolate_logs = True
+            return await self._async_isolated(domain, peer_cert, refresh=False)
 
     async def _async_reusable_verification(self, domain: str) -> VerifiedDomain:
         with self._coordination_lock:
@@ -1654,21 +1662,54 @@ class IdentityManager:
         """
         with self._verification_call():
             domain = normalize_fqdn(domain)
+            if not self._isolate_logs:
+                try:
+                    result = await self._shared_refresh(domain)
+                    return self._accept_verification(domain, result, peer_cert, acceptance=True)
+                except RequiresIsolation:
+                    self._isolate_logs = True
+            return await self._async_isolated(domain, peer_cert, refresh=True)
+
+    async def _shared_refresh(self, domain: str) -> VerifiedDomain:
+        with self._coordination_lock:
+            future = self._refresh_futures.get(domain)
+            leader = future is None
+            if future is None:
+                future = Future()
+                self._refresh_futures[domain] = future
+        if leader:
+            self._start_async_verification(
+                domain, self._refresh_futures, future,
+                lambda: self._async_refresh_identity(domain), independent=True,
+            )
+        result = await async_wait_for_verification(future)
+        if not leader and result.dns_ttl == 0:
+            result = await self._async_independent_verification(domain, revalidate=True)
+        return result
+
+    def _isolated_cached(self, domain: str, refresh: bool) -> VerifiedDomain | None:
+        cached = None if refresh else self._cache.get(domain)
+        if cached is not None and (
+            _now() - cached.last_status_check_at < self._config.verification.status_check_interval
+        ):
+            return cached
+        return None
+
+    async def _async_isolated(
+        self, domain: str, peer_cert: TLSCertificate | None, *, refresh: bool,
+    ) -> VerifiedDomain:
+        cached = self._isolated_cached(domain, refresh)
+        if cached is not None:
+            return self._accept_verification(domain, cached, peer_cert, acceptance=True)
+        with admission() as scope, track_verification_work(self._track_verification_worker):
             with self._coordination_lock:
-                future = self._refresh_futures.get(domain)
-                leader = future is None
-                if future is None:
-                    future = Future()
-                    self._refresh_futures[domain] = future
-            if leader:
-                self._start_async_verification(
-                    domain, self._refresh_futures, future,
-                    lambda: self._async_refresh_identity(domain), independent=True,
-                )
-            result = await async_wait_for_verification(future)
-            if not leader and result.dns_ttl == 0:
-                result = await self._async_independent_verification(domain, revalidate=True)
-            return self._accept_verification(domain, result, peer_cert, acceptance=True)
+                generation = self._status_generations.get(domain, 0)
+            result = await self._async_verify_domain_uncached(
+                domain, revalidate=refresh, cache_result=False,
+            )
+            self._accept_verification(domain, result, peer_cert, acceptance=True)
+            await scope.async_publish()
+            return self._cache_verification(result, status_generation=generation)
 
     def verify_local_publication(self) -> VerifiedDomain:
         """Verify fresh local publication, without peer or counterparty acceptance checks."""
@@ -1694,12 +1735,32 @@ class IdentityManager:
         """
         with self._verification_call():
             domain = normalize_fqdn(domain)
-            result = (
-                self._coalesce(domain, self._refresh_futures,
-                               lambda: self._refresh_identity(domain))
-                if refresh else self._reusable_verification(domain)
-            )
-            return self._accept_verification(domain, result, peer_cert, acceptance=acceptance)
+            if not self._isolate_logs:
+                try:
+                    result = (
+                        self._coalesce(domain, self._refresh_futures,
+                                       lambda: self._refresh_identity(domain))
+                        if refresh else self._reusable_verification(domain)
+                    )
+                    return self._accept_verification(
+                        domain, result, peer_cert, acceptance=acceptance,
+                    )
+                except RequiresIsolation:
+                    self._isolate_logs = True
+            cached = self._isolated_cached(domain, refresh)
+            if cached is not None:
+                return self._accept_verification(domain, cached, peer_cert, acceptance=acceptance)
+            with admission() as scope:
+                with self._coordination_lock:
+                    generation = self._status_generations.get(domain, 0)
+                result = wait_for_verification(self._submit_verification(
+                    lambda: self._verify_domain_uncached(
+                        domain, revalidate=refresh, cache_result=False,
+                    )
+                ))
+                self._accept_verification(domain, result, peer_cert, acceptance=acceptance)
+                scope.publish()
+                return self._cache_verification(result, status_generation=generation)
 
     def _accept_verification(
         self, domain: str, result: VerifiedDomain, peer_cert: TLSCertificate | None,
@@ -1994,7 +2055,7 @@ class IdentityManager:
 
     @verification_operation
     def _verify_domain_uncached(
-        self, domain: str, *, revalidate: bool = False,
+        self, domain: str, *, revalidate: bool = False, cache_result: bool = True,
     ) -> VerifiedDomain:
         with self._coordination_lock:
             status_generation = self._status_generations.get(domain, 0)
@@ -2054,7 +2115,8 @@ class IdentityManager:
             record_signing_jwks=ek_jwks,
             record_signing_tls_cert=ek_tls_cert,
         )
-        return self._cache_verification(result, status_generation=status_generation)
+        return self._cache_verification(result, cache_result=cache_result,
+                                        status_generation=status_generation)
 
     @async_verification_operation
     async def _async_verify_domain_uncached(
@@ -2546,7 +2608,8 @@ class IdentityManager:
                 raise RuntimeError("IdentityManager is closing or closed")
             self._active_verifications.add(call)
         try:
-            yield
+            with admission(shared=True):
+                yield
         finally:
             with self._coordination_lock:
                 self._active_verifications.remove(call)

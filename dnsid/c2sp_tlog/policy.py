@@ -6,6 +6,7 @@ import datetime
 import re
 from dataclasses import dataclass, field
 
+from .._verification_budget import remaining_seconds
 from .checkpoint import Checkpoint
 from .errors import C2spLifecycleErrorCategory, C2spTlogVerificationError
 from .merkle import sha256
@@ -168,7 +169,9 @@ def enforce_checkpoint_policy(
         raise C2spTlogVerificationError(
             "public C2SP policy requires a non-zero witness quorum"
         )
+    remaining_seconds()
     accepted = _evaluate_quorum(p.quorum_rule, checkpoint, now_ms, max_clock_skew_ms)
+    remaining_seconds()
     if accepted is None:
         raise C2spTlogVerificationError(
             "checkpoint witness quorum not satisfied by valid timestamped cosignatures"
@@ -183,17 +186,23 @@ def enforce_checkpoint_policy(
 
 def parse_c2sp_policy_file(text: str) -> C2spTlogPolicy:
     """Parse the C2SP text policy format (log/witness/group/quorum directives)."""
+    remaining_seconds()
     _assert_policy_characters(text)
     logs: list[SignedNoteKey] = []
     witnesses: dict[str, SignedNoteKey] = {}
     rules: dict[str, C2spTlogQuorumRule] = {}
     quorum_rule: C2spTlogQuorumRule | None = None
-    quorum_lines = 0
+    quorum_lines = directives = references = 0
+    depths: dict[str, int] = {}
+    sizes: dict[str, int] = {}
 
     for index, raw_line in enumerate(text.split("\n")):
         line = raw_line.strip("\t ")
         if not line or line.startswith("#"):
             continue
+        directives += 1
+        if directives > 4096:
+            raise C2spTlogVerificationError("C2SP policy exceeds 4096 directives")
         parts = re.split(r"[\t ]+", line)
         directive = parts.pop(0)
         try:
@@ -210,6 +219,9 @@ def parse_c2sp_policy_file(text: str) -> C2spTlogPolicy:
                 _assert_new_policy_name(name, witnesses, rules)
                 threshold_text = parts.pop(0)
                 member_names = parts
+                references += len(member_names)
+                if references > 4096:
+                    raise ValueError("policy exceeds 4096 group references")
                 if len(set(member_names)) != len(member_names):
                     raise ValueError("group members must be distinct")
                 members: list[C2spTlogQuorumRule] = []
@@ -220,6 +232,10 @@ def parse_c2sp_policy_file(text: str) -> C2spTlogPolicy:
                             f"group references unknown preceding witness or group {member}"
                         )
                     members.append(rule)
+                depths[name] = 1 + max(depths.get(m, 0) for m in member_names)
+                sizes[name] = 1 + sum(sizes.get(m, 1) for m in member_names)
+                if depths[name] > 32 or sizes[name] > 4096:
+                    raise ValueError("group exceeds depth or expanded expression limit")
                 if threshold_text == "any":
                     threshold = 1
                 elif threshold_text == "all":
@@ -249,6 +265,8 @@ def parse_c2sp_policy_file(text: str) -> C2spTlogPolicy:
             raise C2spTlogVerificationError(
                 f"invalid C2SP policy line {index + 1}: {cause}"
             ) from cause
+    if not logs:
+        raise C2spTlogVerificationError("C2SP policy requires a log directive")
     if quorum_lines != 1 or quorum_rule is None:
         raise C2spTlogVerificationError("C2SP policy requires exactly one quorum directive")
     if any(
@@ -283,6 +301,7 @@ def parse_c2sp_policy_file(text: str) -> C2spTlogPolicy:
                 quorum=quorum,
                 quorum_rule=quorum_rule,
             )
+    remaining_seconds()
     return C2spTlogPolicy(origins=origins)
 
 

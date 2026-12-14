@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
 
 from ..exceptions import ArgumentError
 from ..models import TransportConfig
 from ..registry import LogRegistry
 from .checkpoint_store import CheckpointStore, InMemoryCheckpointStore
-from .errors import C2spTlogParseError, C2spTlogVerificationError
-from .lr import parse_c2sp_tlog_lr
+from .errors import C2spTlogError, C2spTlogParseError, C2spTlogVerificationError
+from .lr import checkpoint_origin, parse_c2sp_tlog_lr
 from .policy import normalized_origin_policy, parse_c2sp_policy_file
 from .reader import (
     C2spMigrationVerificationLimits,
@@ -24,7 +24,7 @@ from .resource_fetcher import (
     validate_resource_fetcher_capabilities,
 )
 from .signed_note import SignedNoteKey
-from .stream_source import C2spScanLimits
+from .stream_source import _DEFAULT_MAX_ENTRY_BUNDLE_BYTES, C2spScanLimits
 from .trust_profile import (
     C2spTlogTrustProfile,
     validate_c2sp_bundle_verifier_keys,
@@ -41,8 +41,8 @@ _DEFAULT_MAX_STREAM_BUNDLE_EVENTS = 10_000
 class C2spTlogVerificationOptions:
     """Configure :func:`create_c2sp_tlog_verification_registry`.
 
-    Exactly one of :attr:`trust_profile`, :attr:`policy_document`, and
-    :attr:`policy_url` is required. A policy URL is independently trusted caller
+    Choose :attr:`discovery`, :attr:`trust_profiles` (or a single :attr:`trust_profile`),
+    :attr:`policy_document`, or :attr:`policy_url`. A policy URL is independently trusted caller
     configuration and is never inferred from an identity record or log prefix.
 
     ``resource_fetcher`` is shared by policy and standard C2SP reads. Custom
@@ -55,7 +55,9 @@ class C2spTlogVerificationOptions:
     unsafe destinations, pins connections to validated DNS results, bounds
     decoded bytes during reads, and uses finite deadlines.
 
-    A trust profile or direct ``bundle_verifier_keys`` enables verified
+    Discovery trusts the authenticated record's HTTPS log for the current policy
+    and bundle keys. It requires a positive bundle lifetime. Pinned profiles
+    never use discovery. A profile with keys or direct bundle keys enables verified
     per-domain stream bundles. Unavailable endpoints fall back to the bounded
     complete scanner. Growing checkpoints use candidate-authenticated hash tiles,
     never a consistency-related scan fallback.
@@ -90,6 +92,8 @@ class C2spTlogVerificationOptions:
     max_stream_bundle_bytes: int = _DEFAULT_MAX_STREAM_BUNDLE_BYTES
     max_stream_bundle_events: int = _DEFAULT_MAX_STREAM_BUNDLE_EVENTS
     require_stream_bundle: bool = False
+    trust_profiles: list[C2spTlogTrustProfile] | None = None
+    discovery: bool | None = None
 
 
 def create_c2sp_tlog_verification_registry(
@@ -101,17 +105,24 @@ def create_c2sp_tlog_verification_registry(
     has_profile = options.trust_profile is not None
     has_document = options.policy_document is not None
     has_url = options.policy_url is not None
-    if sum((has_profile, has_document, has_url)) != 1:
+    catalog = options.trust_profiles is not None
+    discovery = options.discovery is not None
+    if discovery and options.discovery is not True:
+        raise ArgumentError("discovery must be true when present")
+    if sum((has_profile, has_document, has_url, catalog, discovery)) != 1:
         raise ArgumentError(
-            "exactly one c2sp-tlog trust_profile, policy_document, or policy_url is required"
+            "exactly one c2sp-tlog discovery, trust profile, policy_document, "
+            "or policy_url is required"
         )
     if options.trust_profile is not None:
-        validate_c2sp_tlog_trust_profile(options.trust_profile)
-        if options.bundle_verifier_keys is not None:
-            raise ArgumentError(
-                "c2sp-tlog trust_profile is mutually exclusive with direct "
-                "bundle_verifier_keys"
-            )
+        try:
+            validate_c2sp_tlog_trust_profile(options.trust_profile)
+        except C2spTlogError as exc:
+            raise ArgumentError(f"invalid c2sp-tlog trust profile: {exc}") from exc
+    if (has_profile or catalog or discovery) and options.bundle_verifier_keys is not None:
+        raise ArgumentError(
+            "profile or discovery trust is mutually exclusive with direct bundle_verifier_keys"
+        )
     if options.bundle_verifier_keys is not None:
         _validate_direct_bundle_verifier_keys(options.bundle_verifier_keys)
     bundle_keys = (
@@ -123,7 +134,7 @@ def create_c2sp_tlog_verification_registry(
     _positive_integer(options.max_policy_bytes, "max_policy_bytes")
     if options.max_bundle_lifetime_ms is not None:
         _positive_integer(options.max_bundle_lifetime_ms, "max_bundle_lifetime_ms")
-    if has_bundle_trust and options.max_bundle_lifetime_ms is None:
+    if (has_bundle_trust or discovery) and options.max_bundle_lifetime_ms is None:
         raise ArgumentError(
             "c2sp-tlog bundle verifier keys require max_bundle_lifetime_ms"
         )
@@ -131,7 +142,7 @@ def create_c2sp_tlog_verification_registry(
     _positive_integer(options.max_stream_bundle_events, "max_stream_bundle_events")
     if type(options.require_stream_bundle) is not bool:
         raise ArgumentError("c2sp-tlog require_stream_bundle must be a boolean")
-    if options.require_stream_bundle and not has_bundle_trust:
+    if options.require_stream_bundle and not (has_bundle_trust or discovery or catalog):
         raise ArgumentError(
             "c2sp-tlog require_stream_bundle requires bundle verifier keys"
         )
@@ -140,6 +151,9 @@ def create_c2sp_tlog_verification_registry(
         _positive_integer(options.checkpoint_freshness_ms, "checkpoint_freshness_ms")
     if options.scan_limits is not None and not isinstance(options.scan_limits, C2spScanLimits):
         raise ArgumentError("c2sp-tlog scan_limits must be C2spScanLimits")
+    if (options.scan_limits is not None
+            and options.scan_limits.max_entry_bundle_bytes > _DEFAULT_MAX_ENTRY_BUNDLE_BYTES):
+        raise ArgumentError("max_entry_bundle_bytes exceeds 16,777,472 bytes")
     if options.migration_limits is not None and not isinstance(
         options.migration_limits, C2spMigrationVerificationLimits
     ):
@@ -159,6 +173,30 @@ def create_c2sp_tlog_verification_registry(
     # The registry can later construct a public reader even when the policy was
     # supplied as bytes, so reject an insufficient custom fetcher at creation.
     validate_resource_fetcher_capabilities(fetcher)
+
+    checkpoint_store = options.trusted_checkpoint_store
+    if checkpoint_store is None:
+        checkpoint_store = InMemoryCheckpointStore()
+    registry = LogRegistry()
+    if options.resource_fetcher is None and isinstance(fetcher, SafeC2spResourceFetcher):
+        registry._owned_resources.append(fetcher)
+    if catalog or discovery:
+        shared = replace(options, resource_fetcher=fetcher, transport_config=None,
+                         trusted_checkpoint_store=checkpoint_store, trust_profiles=None,
+                         discovery=None)
+        try:
+            if discovery:
+                from ._discovery import register_discovery
+
+                register_discovery(registry, shared, fetcher, checkpoint_store)
+            else:
+                entries: dict[tuple[str, str], LogRegistry] = {}
+                _add_profiles(entries, options.trust_profiles, shared)
+                _register_catalog(registry, entries)
+        except BaseException:
+            registry.close()
+            raise
+        return registry
 
     if options.trust_profile is not None:
         document = options.trust_profile.policy_document
@@ -180,13 +218,10 @@ def create_c2sp_tlog_verification_registry(
         for origin in policy.origins:
             origin_policy = normalized_origin_policy(policy, origin)
             checkpoint_keys.extend(origin_policy.log_keys)
-            checkpoint_keys.extend(origin_policy.witness_keys)
+            checkpoint_keys.extend(
+                key for key in policy.origins[origin].witness_keys if isinstance(key, SignedNoteKey)
+            )
         _validate_direct_bundle_verifier_keys(bundle_keys, checkpoint_keys)
-    checkpoint_store = (
-        options.trusted_checkpoint_store
-        if options.trusted_checkpoint_store is not None
-        else InMemoryCheckpointStore()
-    )
     max_bundle_lifetime_ms = (
         options.max_bundle_lifetime_ms or _DEFAULT_MAX_BUNDLE_LIFETIME_MS
     )
@@ -210,9 +245,6 @@ def create_c2sp_tlog_verification_registry(
         max_bundle_events=options.max_stream_bundle_events,
         require_stream_bundle=options.require_stream_bundle,
     )
-    registry = LogRegistry()
-    if options.resource_fetcher is None and isinstance(fetcher, SafeC2spResourceFetcher):
-        registry._owned_resources.append(fetcher)
     trusted_scope = options.trust_profile.scope if options.trust_profile else None
     trusted_log_prefix = options.trust_profile.log_prefix if options.trust_profile else None
 
@@ -228,6 +260,44 @@ def create_c2sp_tlog_verification_registry(
     registry.register("c2sp-tlog", reader)
     reader_options.migration_reader_factory = registry.new_reader
     return registry
+
+
+def _add_profiles(
+    entries: dict[tuple[str, str], LogRegistry],
+    profiles: list[C2spTlogTrustProfile] | None,
+    options: C2spTlogVerificationOptions,
+) -> None:
+    if not isinstance(profiles, list) or not profiles:
+        raise ArgumentError("trust profiles must be a nonempty list")
+    origins = {checkpoint_origin(prefix) for _, prefix in entries}
+    for profile in profiles:
+        if not isinstance(profile, C2spTlogTrustProfile):
+            raise ArgumentError("invalid trust profile")
+        child = create_c2sp_tlog_verification_registry(replace(options, trust_profile=profile))
+        origin = checkpoint_origin(profile.log_prefix)
+        if origin in origins:
+            raise ArgumentError("duplicate trust selector or checkpoint origin")
+        origins.add(origin)
+        entries[profile.scope, profile.log_prefix] = child
+
+
+def _register_catalog(
+    registry: LogRegistry, entries: dict[tuple[str, str], LogRegistry], *, managed: bool = False,
+) -> None:
+    def reader(lr: str) -> C2spTlogReader:
+        reference = parse_c2sp_tlog_lr(lr)
+        selected = entries.get((reference.scope, reference.log_prefix))
+        if selected is None:
+            if managed:
+                raise C2spTlogParseError("unknown DNSid managed trust selector")
+            raise C2spTlogVerificationError("reference is not accepted by any trust profile")
+        bound = selected.new_reader(lr)
+        if not isinstance(bound, C2spTlogReader):
+            raise C2spTlogVerificationError("incompatible catalog reader")
+        bound._options.migration_reader_factory = registry.new_reader
+        return bound
+
+    registry.register("c2sp-tlog", reader)
 
 
 def _validate_direct_bundle_verifier_keys(

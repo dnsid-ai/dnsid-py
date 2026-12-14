@@ -39,9 +39,8 @@ an unrelated local key cannot sign for that identity.
 
 ## Log trust
 
-`logTrust.managed: true` is valid **only** for an identity on a supported
-DNSid-managed log. It selects the SDK's embedded managed trust catalog; it does
-not make an arbitrary log trusted.
+`logTrust.managed: true` selects the SDK's embedded managed trust catalog.
+Add `logTrust.profiles` to trust specific logs from other operators too.
 
 For another log, replace the whole `logTrust` section with an independently
 trusted policy URL, for example:
@@ -56,9 +55,8 @@ trusted policy URL, for example:
 
 That URL is also a placeholder. Obtain the policy and its verification keys
 through your deployment's trusted configuration, not the identity being
-verified, its `lr`, or its log prefix. Alternatively, use `logTrust.profile`
-with a complete independently trusted
-`dnsid-c2sp-tlog-trust-profile@v1` document. Select exactly one trust variant.
+verified, its `lr`, or its log prefix. Alternatively, set `logTrust.profiles`
+to an array of independently trusted `dnsid-c2sp-tlog-trust-profile@v1` documents.
 Applications with a custom log binding can supply an independently configured
 `IdentityManagerDependencies(log_registry=...)` to
 `construct_identity_manager` instead.

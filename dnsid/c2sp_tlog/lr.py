@@ -82,7 +82,7 @@ def parse_c2sp_tlog_lr(lr: str) -> ParsedC2spTlogLr:
     ref = tail[hash_ + 1 :]
     at = ref.rfind("@")
     stream_id = ref if at == -1 else ref[:at]
-    if not _STREAM_ID_RE.match(stream_id):
+    if not _STREAM_ID_RE.fullmatch(stream_id):
         raise C2spTlogParseError("invalid stream id")
     entry_index = None if at == -1 else _parse_index(ref[at + 1 :])
     origin = checkpoint_origin(log_prefix)
@@ -106,7 +106,7 @@ def validate_scope(scope: str) -> None:
     Raises:
         C2spTlogParseError: If *scope* is not one of the allowed forms.
     """
-    if scope not in ("public", "testnet") and not _SCOPE_PRIVATE_RE.match(scope):
+    if scope not in ("public", "testnet") and not _SCOPE_PRIVATE_RE.fullmatch(scope):
         raise C2spTlogParseError(f"invalid c2sp-tlog scope: {scope}")
 
 
@@ -145,7 +145,10 @@ def canonical_log_prefix(raw: str) -> str:
     if scheme not in ("https", "http"):
         raise C2spTlogParseError("unsupported log prefix scheme")
     hostname = url.hostname.lower()
-    port = url.port
+    try:
+        port = url.port
+    except ValueError as exc:
+        raise C2spTlogParseError("invalid log prefix port") from exc
     if (scheme == "https" and port == 443) or (scheme == "http" and port == 80):
         port = None
     netloc = hostname if port is None else f"{hostname}:{port}"
@@ -164,7 +167,7 @@ def checkpoint_origin(log_prefix: str) -> str:
 
 
 def _parse_index(s: str) -> int:
-    if not _INDEX_RE.match(s):
+    if not _INDEX_RE.fullmatch(s):
         raise C2spTlogParseError("invalid entry index")
     return int(s)
 

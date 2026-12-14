@@ -168,6 +168,8 @@ class ScanStreamSource:
         self._max_entry_bundle_bytes = _positive(
             max_entry_bundle_bytes, "max_entry_bundle_bytes"
         )
+        if self._max_entry_bundle_bytes > _DEFAULT_MAX_ENTRY_BUNDLE_BYTES:
+            raise C2spTlogVerificationError("max_entry_bundle_bytes exceeds 16,777,472 bytes")
         self._max_total_entry_bytes = _positive(
             max_total_entry_bytes, "max_total_entry_bytes"
         )

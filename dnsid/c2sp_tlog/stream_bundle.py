@@ -721,18 +721,24 @@ async def _async_verify_and_advance_checkpoint(
                         source, "verify_checkpoint_consistency", reference, stored, candidate,
                     )
 
+                staged = False
+
                 def check(
                     ref: ParsedC2spTlogLr, current: TrustedCheckpoint, observed: TrustedCheckpoint,
                 ) -> None:
-                    # Async reads cannot hold the store's synchronous lock.
-                    if current != stored:
+                    if current == stored:
+                        return
+                    if not staged:
                         raise _CheckpointChanged()
+                    # Deferred discovery publication rechecks on a blocking worker.
+                    getattr(source, "verify_checkpoint_consistency")(ref, current, observed)
 
                 try:
                     await async_run_blocking(
                         _verify_and_advance_checkpoint, reference, checkpoint,
                         verified.checkpoint_witness_time, options, tile_consistency=check,
                     )
+                    staged = True
                     return
                 except _CheckpointChanged:
                     continue

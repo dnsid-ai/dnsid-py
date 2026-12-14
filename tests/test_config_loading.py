@@ -320,8 +320,8 @@ def test_trust_profile_file_constructs_with_bundle_lifetime_default(tmp_path):
     profile = tmp_path / "trust.json"
     profile.write_bytes(_trust_profile_document())
     loaded = load_environment({"DNSID_LOG_TRUST_PROFILE_FILE": str(profile)})
-    assert loaded.log_trust.profile is not None
-    assert loaded.log_trust.profile.log_prefix == "https://log.example"
+    assert len(loaded.log_trust.profiles) == 1
+    assert loaded.log_trust.profiles[0].log_prefix == "https://log.example"
     manager = construct_identity_manager(loaded)
     reader = manager._log_registry.new_reader("c2sp-tlog:public:https://log.example#x")
     assert reader._options.max_bundle_lifetime_ms == 600_000
@@ -584,6 +584,33 @@ def test_file_loader_maps_every_section(tmp_path):
         log_trust=LogTrust(managed=True),
         registry=RegistryConfig(registry_url="https://registry.example"),
     )
+
+
+@pytest.mark.parametrize("managed", [False, True])
+def test_profile_catalog_and_environment_replacement(tmp_path, managed):
+    profile = json.loads(_trust_profile_document())
+    trust = {"profiles": [profile]}
+    if managed:
+        trust["managed"] = True
+    loaded = load_file(_write_file(tmp_path, {"logTrust": trust}))
+    with construct_identity_manager(loaded) as manager:
+        reader = manager._log_registry.new_reader("c2sp-tlog:public:https://log.example#x")
+        assert reader._options.checkpoint_freshness_ms == 600_000
+    profile_file = tmp_path / "profile.json"
+    profile_file.write_bytes(_trust_profile_document())
+    env = load_environment({"DNSID_LOG_TRUST_PROFILE_FILE": str(profile_file)})
+    assert merge_loaded_config(loaded, env).log_trust == env.log_trust
+
+
+def test_discovery_config_requires_explicit_exclusive_opt_in(tmp_path):
+    for trust in ({"discovery": False}, {"discovery": True, "policyUrl": ""},
+                  {"discovery": True, "managed": True}, {"profiles": []}):
+        with pytest.raises(ArgumentError):
+            construct_identity_manager(load_file(_write_file(tmp_path, {"logTrust": trust})))
+    loaded = load_file(_write_file(tmp_path, {"logTrust": {"discovery": True}}))
+    with construct_identity_manager(loaded) as manager:
+        reader = manager._log_registry.new_reader("c2sp-tlog:public:https://log.example#x")
+        assert reader._discovery.options.max_bundle_lifetime_ms == 600_000
 
 
 def test_file_loader_inline_profile_is_parsed(tmp_path):
