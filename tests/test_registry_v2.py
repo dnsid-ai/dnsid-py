@@ -16,7 +16,7 @@ from dnsid import (
     load_environment,
     registry_client_from_environment,
 )
-from dnsid.exceptions import ArgumentError, RegistryRequestError, VerificationError
+from dnsid.exceptions import ArgumentError, RegistryRequestError, ValidationError, VerificationError
 
 DOMAIN = "agent.example.test"
 LR = "c2sp-tlog:testnet:https://registry.example.test/tlog#saved_stream"
@@ -63,7 +63,8 @@ def test_selection_and_environment():
         assert registry.api == "v1"
 
 
-def test_creation_and_mapping():
+@pytest.mark.parametrize("status", [200, 201])
+def test_creation_and_mapping(status):
     key = LocalKeyProvider.generate().signing_key()
 
     def handle(request):
@@ -75,7 +76,7 @@ def test_creation_and_mapping():
             "public_key": key.to_dict(),
             "capabilities_url": "https://agent.example.test/capabilities",
         }
-        return httpx.Response(201, json=agent())
+        return httpx.Response(status, json=agent(issuance_entry="e30="))
 
     with client(handle) as registry:
         registration = registry.register_agent(
@@ -88,10 +89,22 @@ def test_creation_and_mapping():
             )
         )
         assert registration.id == "saved_stream" and registration.registry_api == "v2"
+        assert registration.issuance_entry == b"{}" and not registration.issuance_idempotency_key
         assert registration.oidc_issuer_url == ""
         assert registration.publication_config.status_url.endswith("/opaque-status")
         assert registration.publication_config.max_key_age == ""
         assert registration.protocol_status.state == "ACTIVE"
+
+
+@pytest.mark.parametrize("fields", [
+    {}, {"issuance_entry": "!"}, {"issuance_entry": "e30=", "issuance_idempotency_key": "v1"},
+])
+def test_creation_requires_prepared_entry_without_submission_key(fields):
+    with client(lambda _: httpx.Response(201, json=agent(**fields))) as registry:
+        with pytest.raises((ValidationError, VerificationError), match="issuance_"):
+            registry.register_agent(AgentRegistrationInput(
+                domain=DOMAIN, public_key_jwk=LocalKeyProvider.generate().signing_key(),
+            ))
 
 
 @pytest.mark.parametrize(

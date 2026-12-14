@@ -5,65 +5,44 @@ from unittest.mock import Mock, patch
 import httpx
 import pytest
 
-from dnsid import LiveProofRequest, LocalKeyProvider, RegistryClient, SubmissionResult
+from dnsid import LiveAgentRegistrationInput, LocalKeyProvider, RegistryClient, SubmissionResult
 from dnsid.exceptions import RegistryRequestError, ValidationError, VerificationError
 from dnsid.foundry._issuance import IssuanceRegistry
-from dnsid.registry_client import _live_provisioning_from_response
-from tests.test_foundry import DOMAIN, FoundryServer
+from tests.test_foundry import DOMAIN
 
 
-def test_challenge_free_replay_domain_present_absent_or_invalid():
-    provider = LocalKeyProvider.generate()
-    raw = {
-        "request_id": "request-1",
-        "agent_id": "id-1",
-        "status": "PROVISIONING",
-        "challenge": "",
-        "challenge_message": "",
-    }
-    assert _live_provisioning_from_response(raw, provider.signing_key()).domain == ""
-    assert (
-        _live_provisioning_from_response(
-            dict(raw, domain="Agent.Example.COM."), provider.signing_key()
-        ).domain
-        == DOMAIN
-    )
-    with pytest.raises(ValidationError):
-        _live_provisioning_from_response(
-            dict(raw, domain="https://invalid"), provider.signing_key()
-        )
-
-
-def test_wire_domain_wins_and_compatibility_transcript_is_not_read():
-    provider = LocalKeyProvider.generate()
-    server = FoundryServer(provider)
-    raw = server.challenge(provider.signing_key(), "request-1")
-    raw["domain"] = "Agent.Example.COM."
-    raw["challenge_message"] = "not-a-transcript"
-    result = _live_provisioning_from_response(raw, provider.signing_key())
-    assert result.domain == DOMAIN and result.challenge_transcript is None
-
-
-def test_challenge_members_are_optional():
-    provider = LocalKeyProvider.generate()
-    raw = {"request_id": "request-1", "agent_id": "id-1", "status": "PROVISIONING"}
-    result = _live_provisioning_from_response(dict(raw, domain=DOMAIN), provider.signing_key())
-    assert (result.domain, result.challenge, result.challenge_message) == (DOMAIN, "", "")
-    with pytest.raises(VerificationError):
-        _live_provisioning_from_response(dict(raw, challenge=7), provider.signing_key())
-
-
-def test_live_proof_routes_warn_deprecated():
+@pytest.mark.parametrize("jwks", [False, True])
+def test_named_convergence_without_echo(jwks):
+    key = LocalKeyProvider.generate().signing_key()
+    public = key.to_dict()
+    public.pop("kid")
+    response = httpx.Response(200, json={
+        "id": "id-1", "domain": DOMAIN, "status": "READY", "name": "billing",
+        "public_key": {"keys": [public]} if jwks else public,
+    })
     with RegistryClient("https://registry.example", api_key="test-placeholder") as client:
-        response = httpx.Response(202, json={"request_id": "r", "agent_id": "a", "status": "s"})
-        with (
-            patch.object(client, "_http_request", return_value=response),
-            pytest.warns(DeprecationWarning, match="submit_live_proof"),
-        ):
-            client.submit_live_proof(
-                DOMAIN,
-                LiveProofRequest("live-1", "challenge", LocalKeyProvider.generate().signing_key(), "sig"),
-            )
+        with patch.object(client, "_http_request", return_value=response):
+            result = client.register_live_agent(LiveAgentRegistrationInput(key, name="billing"), "new")
+    assert (result.agent_id, result.domain, result.request_id) == ("id-1", DOMAIN, None)
+
+
+@pytest.mark.parametrize("name,echo,changes", [
+    ("", None, {}), ("billing", "wrong", {}), ("billing", None, {"request_id": "wrong"}),
+    ("billing", None, {"name": "other"}), ("billing", None, {"domain": ""}),
+    ("billing", None, {"public_key": {"keys": []}}),
+    ("billing", None, {"public_key": LocalKeyProvider.generate().signing_key().to_dict()}),
+])
+def test_reject_unbound_convergence(name, echo, changes):
+    key = LocalKeyProvider.generate().signing_key()
+    headers = {"Idempotency-Key": echo} if echo else {}
+    response = httpx.Response(200, headers=headers, json={
+        "id": "id-1", "domain": DOMAIN, "status": "READY", "name": name,
+        "public_key": key.to_dict(), **changes,
+    })
+    with RegistryClient("https://registry.example", api_key="test-placeholder") as client:
+        with patch.object(client, "_http_request", return_value=response):
+            with pytest.raises((ValidationError, VerificationError)):
+                client.register_live_agent(LiveAgentRegistrationInput(key, name=name), "new")
 
 
 def test_onboarding_without_governance_domain_keeps_proof_but_is_not_ready():

@@ -1,6 +1,7 @@
 """Register a local identity through v1 or v2 and verify its countersigned issuance."""
 
 import argparse
+import base64
 import json
 import os
 import tempfile
@@ -40,7 +41,6 @@ def run(args: argparse.Namespace) -> None:
         print(f"saved files (retain even after errors): {state}")
         provider = LocalKeyProvider.load(state / "keys.json", create_if_missing=True)
         key = provider.signing_key()
-        issuance_key = f"issuance-{key.kid}"
         request = AgentRegistrationInput(
             domain=args.domain, name="Python issuance example", public_key_jwk=key,
         )
@@ -52,9 +52,10 @@ def run(args: argparse.Namespace) -> None:
             # V2 is always registry-managed and accepts no creation idempotency key.
             agent = registry.register_agent(request)
 
+        issuance_key = agent.issuance_idempotency_key or f"issuance-{key.kid}"
         save_json(state / "registration.json", {
             "registry": asdict(registry.registry_config),
-            "agent": asdict(agent),
+            "agent": {**asdict(agent), "issuance_entry": base64.b64encode(agent.issuance_entry).decode()},
             "issuance_key": issuance_key,
         })
         domain = agent.domain
@@ -82,8 +83,9 @@ def run(args: argparse.Namespace) -> None:
         )
         # V2 ignores transport keys; this low-level example omits them.
         transport_key = {"idempotency_key": issuance_key} if args.api == "v1" else {}
-        raw = registry.prepare_issuance(domain, **transport_key)
-        prepared = parse_prepared_issuance(raw.entry_bytes, context)
+        # v2 supplies the preparation before publication. v1 may omit it.
+        envelope = agent.issuance_entry or registry.prepare_issuance(domain, **transport_key).entry_bytes
+        prepared = parse_prepared_issuance(envelope, context)
         if prepared.reference.lr != publication.log_ref:
             raise ValueError("prepared ISSUANCE names a different stream")
         prepared = sign_prepared_event(

@@ -26,11 +26,6 @@ from .models import (
     LifecycleResult,
     ListAgentsOptions,
     LiveAgentRegistrationInput,
-    LiveChallengeTranscript,
-    LiveProofReissueRequest,
-    LiveProofReissueResponse,
-    LiveProofRequest,
-    LiveProofResponse,
     LiveProvisioningResponse,
     PreparedRegistryEvent,
     PublicationConfig,
@@ -90,9 +85,6 @@ class RegistryClient(AbstractRegistryClient):
 
     * ``POST /api/v1/agent`` — register an agent
     * ``POST /api/v1/agent/{fqdn}/verify`` — request verification
-    * ``POST /api/v1/agent/{fqdn}/challenge`` — submit the signed challenge nonce
-    * ``POST /api/v1/agent/{fqdn}/proof`` — submit managed Live proof
-    * ``POST /api/v1/agent/{fqdn}/proof/reissue`` — reissue managed Live proof
     * ``GET  /api/v1/agent/{fqdn}/status`` — fetch lifecycle state
     * ``POST /api/v1/agent/{fqdn}/record`` — fetch canonical record content
     * ``POST /api/v1/agent/{fqdn}/signature`` — submit signature for publication
@@ -105,8 +97,7 @@ class RegistryClient(AbstractRegistryClient):
     API key), supplied as ``api_key`` and sent as an ``Authorization: Bearer``
     header. Loopback registry calls do not require credentials. An agent bearer
     token is not sufficient. Legacy status reads are public, but Live status
-    requires the same owner authentication because it
-    may expose a proof challenge. A configured credential is sent on all reads.
+    requires owner authentication. A configured credential is sent on all reads.
     The credential is never included in ``repr()``/``str()``, exceptions, or logs.
     Requests share a protected connection pool, including when transport settings
     are omitted. Every registry operation has an ``async_`` variant using
@@ -412,6 +403,9 @@ class RegistryClient(AbstractRegistryClient):
         an exact domain does not imply client-controlled publication. Explicit
         legacy selectors are sent unchanged. Managed Live uses register_live_agent.
         A v1 idempotency key is transport metadata; retain the same request and key.
+        Managed v1 creation may include issuance_entry and issuance_idempotency_key.
+        v2 creation requires issuance_entry. Validate these prepared bytes against
+        the intended identity and keys before countersigning.
 
         v2 requires domain and public_key_jwk, rejects an idempotency key, and
         accepts HTTP 201 or a pre-issuance HTTP 200 replay. Replay must retain the
@@ -499,11 +493,12 @@ class RegistryClient(AbstractRegistryClient):
                 extra_headers=self._adapter.idempotency_headers(key),
                 expected_status=self._adapter.registration_status,
             )
+            entry, submission_key = _creation_issuance(data, self.api)
             created = self._adapter.created_registration(
                 body.get("domain", ""), self._base_url, data,
             )
             if created is not None:
-                return created
+                return replace(created, issuance_entry=entry)
             created_id = _require_str(data, "id", "registry register response")
             domain = normalize_fqdn(
                 _require_str(data, "domain", "registry register response"), agent_fqdn=True
@@ -545,6 +540,8 @@ class RegistryClient(AbstractRegistryClient):
                 id=created_id,
                 publication_config=publication_config,
                 oidc_issuer_url=issuer,
+                issuance_entry=entry,
+                issuance_idempotency_key=submission_key,
             )
         except DNSidError as exc:
             exc.registration_request = deepcopy(self._adapter.registration_body(body))
@@ -555,21 +552,21 @@ class RegistryClient(AbstractRegistryClient):
             raise
 
     def register_live_agent(
-        self, input: LiveAgentRegistrationInput, idempotency_key: str
+        self, input: LiveAgentRegistrationInput, idempotency_key: str | None = None
     ) -> LiveProvisioningResponse:
         """Start managed Live registration and return the assigned identity.
 
-        ``POST /api/v1/agent`` sends fixed ``tier="live"`` and ``managed=true``
-        discriminators. No registration nonce/proof exchange is needed: continue
-        from :attr:`LiveProvisioningResponse.agent_id` and ``domain`` to bilateral
-        ISSUANCE. ``challenge`` and ``challenge_message`` are optional compatibility
-        metadata from older registries and are not validated unless they are the
-        only source of the domain.
+        Hosted v1 accepts HTTP 201 or 202. Supply an optional Idempotency-Key
+        for replay; keyed creation requires an exact response header echo.
+        HTTP 200 identifies an existing named agent with the same operational
+        key, even without an echo. Never retry an uncertain unkeyed creation.
+        Read authenticated status once domain is assigned. At VERIFIED, validate
+        and countersign ISSUANCE; at READY, recover the accepted entry.
         """
         return self._run_registry(self._register_live_agent_steps(input, idempotency_key))
 
     async def async_register_live_agent(
-        self, input: LiveAgentRegistrationInput, idempotency_key: str
+        self, input: LiveAgentRegistrationInput, idempotency_key: str | None = None
     ) -> LiveProvisioningResponse:
         """Async variant of :meth:`register_live_agent` with the same validation and errors."""
         return await self._async_run_registry(
@@ -577,7 +574,7 @@ class RegistryClient(AbstractRegistryClient):
         )
 
     def _register_live_agent_steps(
-        self, input: LiveAgentRegistrationInput, idempotency_key: str
+        self, input: LiveAgentRegistrationInput, idempotency_key: str | None = None
     ) -> Generator[_RegistryCall, Any, LiveProvisioningResponse]:
         self._require_auth("register_live_agent")
         from copy import deepcopy
@@ -586,7 +583,8 @@ class RegistryClient(AbstractRegistryClient):
 
         if input.environment not in {"", "production"}:
             raise ArgumentError('live registration environment must be "production" or omitted')
-        _validate_tlog_idempotency_key(idempotency_key)
+        if idempotency_key is not None:
+            _validate_tlog_idempotency_key(idempotency_key)
         public_key = _live_public_jwk_dict(input.public_key_jwk)
         body: dict[str, Any] = {
             "public_key": public_key,
@@ -598,20 +596,19 @@ class RegistryClient(AbstractRegistryClient):
             body["capabilities_url"] = input.capabilities_url
         if input.name:
             body["name"] = input.name
-        data: dict[str, Any] | None = None
         try:
-            data = yield _RegistryCall(
-                "_post",
+            response, data = yield from self._post_steps(
                 self._adapter.route("register_agent"),
                 body,
-                extra_headers={"Idempotency-Key": idempotency_key},
-                expected_status=202,
+                extra_headers=self._adapter.idempotency_headers(idempotency_key or ""),
+                expected_status=(200, 201, 202),
             )
-            return _live_provisioning_from_response(data, input.public_key_jwk)
+            return _live_provisioning_from_response(response, data, body, idempotency_key)
         except DNSidError as exc:
             exc.registration_request = deepcopy(body)
-            exc.registration_idempotency_key = idempotency_key
-            exc.registration_response = deepcopy(data or exc.registration_response)
+            exc.registration_idempotency_key = idempotency_key or ""
+            exc.registration_registry_url = self._base_url
+            exc.registration_registry_api = self.api
             raise
 
     def verify_agent(self, domain: str) -> AgentRegistration:
@@ -758,188 +755,6 @@ class RegistryClient(AbstractRegistryClient):
         except DNSidError as exc:
             yield from self._adapter.lifecycle_failure_steps(self, domain, agent_id, exc)
             raise
-
-    def submit_challenge_signature(
-        self, domain: str, nonce: str, signature: bytes | str
-    ) -> LifecycleResult:
-        """Submit the signed verification challenge to prove key possession.
-
-        ``POST /api/v1/agent/{domain}/challenge``
-
-        During the ``VERIFICATION`` lifecycle state the registry exposes a
-        challenge nonce on the status document (``raw["challenge"]``).  The
-        agent signs the base64url-decoded nonce bytes with its active signing
-        key and submits the signature here.  The registry accepts the
-        challenge and completes verification asynchronously; use
-        :meth:`wait_for_status` with ``target_state="VERIFIED"`` afterwards.
-        The nonce is single-use — a fresh one must be fetched before retrying.
-
-        Args:
-            domain: Agent FQDN.
-            nonce: Challenge nonce exactly as returned by the status endpoint.
-            signature: Raw signature bytes (base64url-encoded automatically),
-                or an already base64url-encoded signature string.
-        """
-        return self._run_registry(self._submit_challenge_signature_steps(domain, nonce, signature))
-
-    async def async_submit_challenge_signature(
-        self, domain: str, nonce: str, signature: bytes | str
-    ) -> LifecycleResult:
-        """Async variant of :meth:`submit_challenge_signature`."""
-        return await self._async_run_registry(
-            self._submit_challenge_signature_steps(domain, nonce, signature),
-        )
-
-    def _submit_challenge_signature_steps(
-        self, domain: str, nonce: str, signature: bytes | str
-    ) -> Generator[_RegistryCall, Any, LifecycleResult]:
-        self._require_auth("submit_challenge_signature")
-
-        import httpx
-
-        from ._utils import b64url_encode
-
-        sig_text = signature if isinstance(signature, str) else b64url_encode(signature)
-        url = self._base_url + self._adapter.route("challenge", domain)
-        _transport_err: Exception | None = None
-        try:
-            resp = yield _RegistryCall(
-                "_http_request",
-                "POST", url,
-                json={"nonce": nonce, "signature": sig_text},
-                headers=self._auth_headers(),
-                timeout=10.0,
-            )
-        except httpx.TransportError as exc:
-            from .enums import VerificationCode
-            from .exceptions import VerificationError
-
-            _transport_err = VerificationError(
-                VerificationCode.LOG_ERROR,
-                f"Registry challenge request failed for {domain!r}: {self._transport_detail(exc)}",
-                transient=True,
-            )
-        if _transport_err is not None:
-            raise _transport_err from None
-        if not resp.is_success:
-            from .enums import VerificationCode
-            from .exceptions import VerificationError
-
-            raise VerificationError(
-                VerificationCode.LOG_ERROR,
-                f"Registry challenge returned HTTP {resp.status_code} for {domain!r}",
-                transient=resp.status_code >= 500,
-            )
-
-        # The registry may reply 202 with an empty body; a JSON body with
-        # id/status is optional and parsed when present.
-        try:
-            data = resp.json()
-        except Exception:
-            data = None
-        if not isinstance(data, dict):
-            data = {}
-        raw_status = data.get("status")
-        state = ""
-        if isinstance(raw_status, str) and raw_status:
-            state = str(raw_status).upper()
-        return LifecycleResult(
-            id=str(data.get("id") or ""),
-            state=state,
-            status_note=str(data.get("status_note") or ""),
-            raw=data,
-        )
-
-    def submit_live_proof(
-        self, domain: str, request: LiveProofRequest
-    ) -> LiveProofResponse:
-        """Submit signed proof for managed Live provisioning.
-
-        .. deprecated:: 0.38
-            The registry no longer needs a registration proof; continue from the
-            assigned identity to ISSUANCE. Removal is tracked by dnsid#3638.
-
-        ``POST /api/v1/agent/{domain}/proof`` requires owner/session/API-key
-        credentials, not an agent bearer token. ``request.request_id`` is sent
-        as the required ``Idempotency-Key`` header.
-        """
-        _warn_live_proof_deprecated("submit_live_proof")
-        return self._run_registry(self._submit_live_proof_steps(domain, request))
-
-    async def async_submit_live_proof(
-        self, domain: str, request: LiveProofRequest
-    ) -> LiveProofResponse:
-        """Async variant of :meth:`submit_live_proof` with the same validation and errors."""
-        _warn_live_proof_deprecated("async_submit_live_proof")
-        return await self._async_run_registry(self._submit_live_proof_steps(domain, request))
-
-    def _submit_live_proof_steps(
-        self, domain: str, request: LiveProofRequest
-    ) -> Generator[_RegistryCall, Any, LiveProofResponse]:
-        self._require_auth("submit_live_proof")
-        _validate_tlog_idempotency_key(request.request_id)
-
-        data = yield _RegistryCall(
-            "_post",
-            self._adapter.route("proof", domain),
-            {
-                "request_id": request.request_id,
-                "challenge": request.challenge,
-                "public_key": _live_public_jwk_dict(request.public_key_jwk),
-                "signature": request.signature,
-            },
-            extra_headers={"Idempotency-Key": request.request_id},
-            expected_status=202,
-        )
-        return LiveProofResponse(
-            request_id=_require_str(data, "request_id", "registry Live proof response"),
-            agent_id=_require_str(data, "agent_id", "registry Live proof response"),
-            status=_require_str(data, "status", "registry Live proof response"),
-            raw=data,
-        )
-
-    def reissue_live_proof(
-        self, domain: str, request: LiveProofReissueRequest
-    ) -> LiveProofReissueResponse:
-        """Request a replacement challenge for an expired managed Live proof.
-
-        .. deprecated:: 0.38
-            The registry no longer needs a registration proof; continue from the
-            assigned identity to ISSUANCE. Removal is tracked by dnsid#3638.
-
-        ``POST /api/v1/agent/{domain}/proof/reissue`` requires owner/session/API-key
-        credentials, not an agent bearer token. ``request.request_id`` is sent
-        as the required ``Idempotency-Key`` header. The original public key is
-        validated locally and binds the replacement transcript, but is not sent.
-        The replacement challenge supersedes every earlier challenge; only the
-        latest message may be signed.
-        """
-        _warn_live_proof_deprecated("reissue_live_proof")
-        return self._run_registry(self._reissue_live_proof_steps(domain, request))
-
-    async def async_reissue_live_proof(
-        self, domain: str, request: LiveProofReissueRequest
-    ) -> LiveProofReissueResponse:
-        """Async variant of :meth:`reissue_live_proof` with the same validation and errors."""
-        _warn_live_proof_deprecated("async_reissue_live_proof")
-        return await self._async_run_registry(self._reissue_live_proof_steps(domain, request))
-
-    def _reissue_live_proof_steps(
-        self, domain: str, request: LiveProofReissueRequest
-    ) -> Generator[_RegistryCall, Any, LiveProofReissueResponse]:
-        self._require_auth("reissue_live_proof")
-        _validate_tlog_idempotency_key(request.request_id)
-        _live_public_jwk_dict(request.public_key_jwk)
-        expected_key_id = request.public_key_jwk.thumbprint()
-
-        data = yield _RegistryCall(
-            "_post",
-            self._adapter.route("proof/reissue", domain),
-            {"request_id": request.request_id},
-            extra_headers={"Idempotency-Key": request.request_id},
-            expected_status=202,
-        )
-        return _live_proof_reissue_from_response(data, domain, expected_key_id)
 
     def get_status(self, domain: str) -> str | None:
         """Fetch the raw lifecycle status string from the registry.
@@ -1722,7 +1537,8 @@ class RegistryClient(AbstractRegistryClient):
         extra_headers: dict[str, str] | None = None,
         expected_status: int | tuple[int, ...] | None = None,
     ) -> dict[str, Any]:
-        return self._run_registry(self._post_steps(path, body, extra_headers, expected_status))
+        _, data = self._run_registry(self._post_steps(path, body, extra_headers, expected_status))
+        return data
 
     async def _async_post(
         self,
@@ -1731,9 +1547,10 @@ class RegistryClient(AbstractRegistryClient):
         extra_headers: dict[str, str] | None = None,
         expected_status: int | tuple[int, ...] | None = None,
     ) -> dict[str, Any]:
-        return await self._async_run_registry(
+        _, data = await self._async_run_registry(
             self._post_steps(path, body, extra_headers, expected_status),
         )
+        return data
 
     def _post_steps(
         self,
@@ -1741,7 +1558,7 @@ class RegistryClient(AbstractRegistryClient):
         body: dict[str, Any] | None = None,
         extra_headers: dict[str, str] | None = None,
         expected_status: int | tuple[int, ...] | None = None,
-    ) -> Generator[_RegistryCall, Any, dict[str, Any]]:
+    ) -> Generator[_RegistryCall, Any, tuple[httpx.Response, dict[str, Any]]]:
         import httpx
 
         from .enums import VerificationCode
@@ -1798,7 +1615,7 @@ class RegistryClient(AbstractRegistryClient):
         from .exceptions import DNSidError
 
         try:
-            return _parse_json(resp, f"registry response for {path!r}")
+            return resp, _parse_json(resp, f"registry response for {path!r}")
         except DNSidError as exc:
             exc.status_code = resp.status_code
             raise
@@ -1938,21 +1755,6 @@ def _require_string(data: dict[str, Any], field: str, label: str) -> str:
     return value
 
 
-def _warn_live_proof_deprecated(method: str) -> None:
-    import warnings
-
-    warnings.warn(
-        f"RegistryClient.{method} is deprecated: Live registration no longer needs a "
-        "nonce/proof exchange; continue from the assigned identity to ISSUANCE",
-        DeprecationWarning,
-        stacklevel=3,
-    )
-
-
-def _optional_string(data: dict[str, Any], field: str, label: str) -> str:
-    return "" if data.get(field) is None else _require_string(data, field, label)
-
-
 def _require_str(data: dict[str, Any], field: str, label: str) -> str:
     value = _require_string(data, field, label)
     if not value:
@@ -2049,138 +1851,78 @@ def _lifecycle_result_from_response(data: dict[str, Any]) -> LifecycleResult:
     )
 
 
-def _live_challenge_from_response(
-    *,
-    label: str,
-    agent_id: str,
-    challenge: str,
-    challenge_message: str,
-    expected_key_id: str | None = None,
-    expected_domain: str | None = None,
-) -> tuple[str, LiveChallengeTranscript]:
-    import datetime
-    import json
+def _creation_issuance(data: dict[str, Any], api: str) -> tuple[bytes, str]:
+    import base64
 
-    from ._utils import b64url_decode_strict, normalize_fqdn
-    from .enums import VerificationCode
-    from .exceptions import VerificationError
+    from .exceptions import ArgumentError, ValidationError
 
-    try:
-        raw = json.loads(b64url_decode_strict(challenge_message).decode("utf-8"))
-        if not isinstance(raw, dict):
-            raise ValueError
-
-        def text(name: str) -> str:
-            value = raw.get(name)
-            if not isinstance(value, str) or not value:
-                raise ValueError
-            return value
-
-        protocol = text("protocol")
-        org_id = text("org_id")
-        transcript_agent_id = text("agent_id")
-        fqdn = text("fqdn")
-        key_id = text("key_id")
-        nonce = text("nonce")
-        expires = text("expires_at")
-        if protocol != "dnsid-live-provisioning-pop/v1":
-            raise ValueError
-        if transcript_agent_id != agent_id or nonce != challenge:
-            raise ValueError
-        if expected_key_id is not None and key_id != expected_key_id:
-            raise ValueError
-        domain = normalize_fqdn(fqdn, agent_fqdn=True)
-        if expected_domain is not None and domain != normalize_fqdn(
-            expected_domain, agent_fqdn=True
-        ):
-            raise ValueError
-        expires_at = datetime.datetime.fromisoformat(expires.replace("Z", "+00:00"))
-        if expires_at.tzinfo is None:
-            raise ValueError
-    except Exception:
-        raise VerificationError(
-            VerificationCode.RECORD_INVALID,
-            f"{label}: invalid challenge transcript",
-        ) from None
-    return domain, LiveChallengeTranscript(
-        protocol=protocol,
-        org_id=org_id,
-        agent_id=transcript_agent_id,
-        fqdn=fqdn,
-        key_id=key_id,
-        nonce=nonce,
-        expires_at=expires_at,
-    )
+    entry = b""
+    if "issuance_entry" in data or api == "v2":
+        encoded = _require_str(data, "issuance_entry", "registry creation response")
+        try:
+            entry = base64.b64decode(encoded, validate=True)
+        except ValueError as exc:
+            raise ValidationError("invalid base64 issuance_entry") from exc
+    key = data.get("issuance_idempotency_key", "")
+    if "issuance_idempotency_key" in data:
+        if api == "v2":
+            raise ValidationError("v2 creation must not return an issuance_idempotency_key")
+        try:
+            _validate_tlog_idempotency_key(key)
+        except ArgumentError as exc:
+            raise ValidationError("invalid issuance_idempotency_key") from exc
+    return entry, key
 
 
 def _live_provisioning_from_response(
-    data: dict[str, Any], public_key: JWK
+    response: httpx.Response, data: dict[str, Any], request: dict[str, Any], key: str | None,
 ) -> LiveProvisioningResponse:
+    from ._crypto import compute_thumbprint
+    from ._utils import normalize_fqdn
+    from .exceptions import ValidationError
+    from .models import _PRIVATE_JWK_MEMBERS
+
     label = "registry Live provisioning response"
-    request_id = _require_str(data, "request_id", label)
-    agent_id = _require_str(data, "agent_id", label)
+    converged = response.status_code == 200
+    echo = response.headers.get("Idempotency-Key")
+    if key is not None:
+        if (not converged or echo is not None) and echo != key:
+            raise ValidationError("Live response Idempotency-Key does not match request")
+        if data.get("request_id", key) != key:
+            raise ValidationError("Live response request_id does not match request")
+
+    agent_id = _require_str(data, "agent_id" if response.status_code == 202 else "id", label)
+    if data.get("agent_id", agent_id) != agent_id or data.get("id", agent_id) != agent_id:
+        raise ValidationError("Live response contains conflicting identity IDs")
     status = _require_str(data, "status", label)
-    # The nonce/proof exchange is retired: challenge members are optional
-    # compatibility metadata and are never required, signed or submitted.
-    challenge = _optional_string(data, "challenge", label)
-    challenge_message = _optional_string(data, "challenge_message", label)
     domain = ""
-    transcript = None
-    if data.get("domain") not in (None, ""):
-        from ._utils import normalize_fqdn
-        from .exceptions import ValidationError
+    if converged or data.get("domain") not in (None, ""):
+        domain = normalize_fqdn(_require_str(data, "domain", label), agent_fqdn=True)
+    if converged:
+        if not request.get("name") or data.get("name") != request["name"]:
+            raise ValidationError("Live convergence requires the same name")
+        public = data.get("public_key")
+        if isinstance(public, dict) and "keys" in public:
+            keys = public["keys"]
+            if not isinstance(keys, list) or len(keys) != 1 or "kty" in public:
+                raise ValidationError("Live convergence requires one operational key")
+            public = keys[0]
+        try:
+            if not isinstance(public, dict) or _PRIVATE_JWK_MEMBERS.intersection(public):
+                raise ValueError
+            if compute_thumbprint(public) != request["public_key"]["kid"]:
+                raise ValueError
+        except (TypeError, ValueError) as exc:
+            raise ValidationError("Live convergence requires the same public_key") from exc
 
-        wire_domain = data["domain"]
-        if not isinstance(wire_domain, str):
-            raise ValidationError("Live provisioning domain must be a valid agent domain")
-        domain = normalize_fqdn(wire_domain, agent_fqdn=True)
-    elif status == "challenge_pending" and challenge and challenge_message:
-        # ponytail: older registries name the domain only in the transcript;
-        # drop this fallback with the compatibility transcript (dnsid#3638).
-        domain, transcript = _live_challenge_from_response(
-            label=label,
-            agent_id=agent_id,
-            challenge=challenge,
-            challenge_message=challenge_message,
-            expected_key_id=public_key.thumbprint(),
-        )
+    entry, submission_key = _creation_issuance(data, "v1")
     return LiveProvisioningResponse(
-        request_id=request_id,
+        request_id=echo if key is not None else None,
         agent_id=agent_id,
         status=status,
-        challenge=challenge,
-        challenge_message=challenge_message,
         domain=domain,
-        challenge_transcript=transcript,
-        raw=data,
-    )
-
-
-def _live_proof_reissue_from_response(
-    data: dict[str, Any], expected_domain: str, expected_key_id: str
-) -> LiveProofReissueResponse:
-    label = "registry Live proof reissue response"
-    request_id = _require_str(data, "request_id", label)
-    agent_id = _require_str(data, "agent_id", label)
-    status = _require_str(data, "status", label)
-    challenge = _require_str(data, "challenge", label)
-    challenge_message = _require_str(data, "challenge_message", label)
-    domain, transcript = _live_challenge_from_response(
-        label=label,
-        agent_id=agent_id,
-        challenge=challenge,
-        challenge_message=challenge_message,
-        expected_key_id=expected_key_id,
-        expected_domain=expected_domain,
-    )
-    return LiveProofReissueResponse(
-        request_id=request_id,
-        agent_id=agent_id,
-        status=status,
-        challenge=challenge,
-        challenge_message=challenge_message,
-        domain=domain,
-        challenge_transcript=transcript,
+        issuance_entry=entry,
+        issuance_idempotency_key=submission_key,
         raw=data,
     )
 

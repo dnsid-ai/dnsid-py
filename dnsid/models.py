@@ -1909,7 +1909,12 @@ class PublicationConfig:
 
 @dataclass
 class AgentRegistration:
-    """Agent registration record returned by the registry."""
+    """Agent registration record returned by the registry.
+
+    On creation, issuance_entry holds the exact decoded preparation bytes.
+    An empty value means no preparation was returned. Only v1 can supply an
+    issuance_idempotency_key for submission.
+    """
 
     domain: str
     publication_authority: str
@@ -1921,94 +1926,33 @@ class AgentRegistration:
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
     oidc_issuer_url: str = ""
     # Immutable registration ID; v2 uses the lifecycle stream_id.
-    # Last on purpose: the dataclass is public and positional callers exist.
     id: str = ""
     registry_api: str = "v1"
-
-
-@dataclass
-class LiveChallengeTranscript:
-    """Validated transcript encoded by a deprecated managed Live proof challenge."""
-
-    protocol: str
-    org_id: str
-    agent_id: str
-    fqdn: str
-    key_id: str
-    nonce: str
-    expires_at: datetime.datetime
+    issuance_entry: bytes = field(default=b"", repr=False)
+    issuance_idempotency_key: str = field(default="", repr=False)
 
 
 @dataclass
 class LiveProvisioningResponse:
-    """Assigned identity returned when managed Live provisioning starts.
+    """Live identity and optional untrusted ISSUANCE preparation, not acceptance.
 
-    ``challenge``, ``challenge_message`` and ``challenge_transcript`` are deprecated
-    compatibility metadata. No registration proof is required.
+    request_id is absent for unkeyed creation or convergence without a key echo.
+    An empty domain means assignment is pending. Validate issuance_entry before
+    countersigning and use issuance_idempotency_key for its submission when present.
     """
 
-    request_id: str
+    request_id: str | None
     agent_id: str
     status: str
-    challenge: str = ""
-    challenge_message: str = ""
     domain: str = ""
-    challenge_transcript: LiveChallengeTranscript | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
-
-
-@dataclass
-class LiveProofRequest:
-    """Deprecated signed proof for managed Live registration (no longer required)."""
-
-    request_id: str
-    challenge: str
-    public_key_jwk: JWK
-    signature: str
-
-
-@dataclass
-class LiveProofResponse:
-    """Deprecated handoff status returned after managed Live proof."""
-
-    request_id: str
-    agent_id: str
-    status: str
-    raw: dict[str, Any] = field(default_factory=dict, repr=False)
-
-
-@dataclass
-class LiveProofReissueRequest:
-    """Deprecated request for a replacement managed Live proof challenge.
-
-    The original public key is local validation context and is not sent to the
-    registry.
-    """
-
-    request_id: str
-    public_key_jwk: JWK
-
-
-@dataclass
-class LiveProofReissueResponse:
-    """Deprecated replacement challenge returned for an expired managed Live proof."""
-
-    request_id: str
-    agent_id: str
-    status: str
-    challenge: str
-    challenge_message: str
-    domain: str
-    challenge_transcript: LiveChallengeTranscript
-    raw: dict[str, Any] = field(default_factory=dict, repr=False)
+    issuance_entry: bytes = field(default=b"", repr=False)
+    issuance_idempotency_key: str = field(default="", repr=False)
 
 
 @dataclass
 class LifecycleResult:
-    """Lifecycle transition result.
-
-    Returned by registry mutation endpoints such as ``submit_challenge_signature``.
-    """
+    """Lifecycle transition result returned by registry mutations."""
 
     id: str
     state: str

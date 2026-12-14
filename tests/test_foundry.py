@@ -18,6 +18,7 @@ import dnsid
 from dnsid import (
     FoundryConfig,
     IdentityManagerDependencies,
+    LiveProvisioningResponse,
     LoadedConfig,
     LocalKeyProvider,
     LogRef,
@@ -64,7 +65,6 @@ from dnsid.models import (
     TLSCertificate,
     TXTRecord,
 )
-from dnsid.registry_client import _live_provisioning_from_response
 
 ORG = "11111111-1111-4111-8111-111111111111"
 DOMAIN = "agent.example.com"
@@ -131,13 +131,11 @@ class FoundryServer:
         self.public_provider = provider
         self.entity = LocalKeyProvider.generate()
         self.status = "VERIFIED"
-        self.replay_status = None
+        self.converged = False
         self.public_status = "ACTIVE"
         self.public_gi = GI
         self.public_lr = LR
-        self.proof_required = False
         self.omit_domain = False
-        self.proof_expired = False
         self.onboarding_error = None
         self.onboarding = {
             "org_id": ORG,
@@ -183,27 +181,6 @@ class FoundryServer:
             raise self.onboarding_error
         return copy.deepcopy(self.onboarding)
 
-    def challenge(self, key, request_id, *, challenge="proof-nonce"):
-        expiry = datetime.datetime.now(datetime.UTC) + datetime.timedelta(
-            seconds=-60 if self.proof_expired else 3600,
-        )
-        transcript = {
-            "protocol": "dnsid-live-provisioning-pop/v1",
-            "org_id": ORG,
-            "agent_id": "id-1",
-            "fqdn": DOMAIN,
-            "key_id": key.thumbprint(),
-            "nonce": challenge,
-            "expires_at": expiry.isoformat(),
-        }
-        return {
-            "request_id": request_id,
-            "agent_id": "id-1",
-            "status": "challenge_pending",
-            "challenge": challenge,
-            "challenge_message": b64url_encode(canonical_bytes(transcript)),
-        }
-
     def register_live_agent(self, request, idempotency_key):
         self.created.append((request, idempotency_key))
         if request.public_key_jwk.thumbprint() != self.provider.signing_key().thumbprint():
@@ -211,19 +188,12 @@ class FoundryServer:
         if self.lose_create:
             self.lose_create = False
             raise TimeoutError("lost create response")
-        if self.proof_required:
-            raw = self.challenge(request.public_key_jwk, idempotency_key)
-        else:
-            raw = {
-                "request_id": idempotency_key,
-                "agent_id": "id-1",
-                "status": self.replay_status or self.status,
-                "challenge": "",
-                "challenge_message": "",
-            }
-            if not self.omit_domain:
-                raw["domain"] = DOMAIN
-        return _live_provisioning_from_response(raw, request.public_key_jwk)
+        return LiveProvisioningResponse(
+            request_id=None if self.converged else idempotency_key,
+            agent_id="id-1",
+            status=self.status,
+            domain="" if self.omit_domain else DOMAIN,
+        )
 
     def get_registration(self, domain):
         assert domain == DOMAIN
@@ -235,11 +205,6 @@ class FoundryServer:
             publication_config=self.publication,
             id="id-1",
         )
-
-    def submit_live_proof(self, domain, request):
-        raise AssertionError("Foundry must not submit a registration proof")
-
-    reissue_live_proof = submit_live_proof
 
     def prepare_issuance(self, domain, idempotency_key):
         self.prepare_calls += 1
@@ -811,7 +776,7 @@ def test_polling_backoff_doubles_from_one_second_and_caps_at_fifteen(setup, monk
         def registration(domain):
             nonlocal attempts
             attempts += 1
-            server.status = "PENDING" if attempts <= 6 else "PROVISIONING"
+            server.status = "PENDING" if attempts <= 6 else "VERIFIED"
             return original(domain)
 
         server.get_registration = registration
@@ -981,48 +946,14 @@ def test_interrupted_issuance_retries_identical_bytes_after_restart(setup):
     assert server.submitted[-1] == original and server.prepare_calls == 1
 
 
-@pytest.mark.parametrize("expired", [False, True])
-@pytest.mark.parametrize("wire_domain", [False, True])
-def test_compatibility_challenge_is_ignored_and_never_signed(setup, expired, wire_domain):
-    server, store, arguments = setup
-    server.proof_required = True
-    server.proof_expired = expired
-    if wire_domain:
-        original = server.challenge
-        server.challenge = lambda *args, **kwargs: dict(original(*args, **kwargs), domain=DOMAIN)
-    server.status = "PROVISIONING"
-    with create("billing-agent", **arguments) as identity:
-        assert identity.domain == DOMAIN
-        assert saved(store)["phase"] == "identity-known"
-        assert "proof" not in saved(store)
-        identity.active()
-        assert identity.state == "ACTIVE"
-    assert len(server.created) == len(server.submitted) == 1
-
-
-def test_transcript_free_create_stays_provisioning_until_issuance(setup):
-    server, store, arguments = setup
-    server.status = "PROVISIONING"
-    statuses = []
-    original = server.submit_prepared_event
-
-    def submit(domain, data, key):
-        statuses.append(server.status)
-        return original(domain, data, key)
-
-    server.submit_prepared_event = submit
-    with create("billing-agent", **arguments) as identity:
-        identity.active()
-        assert identity.state == "ACTIVE"
-    assert statuses == ["PROVISIONING"]
-    assert saved(store)["phase"] == "complete" and "proof" not in saved(store)
-
-
-def test_provisioning_without_publication_waits(setup, monkeypatch):
+@pytest.mark.parametrize("configured", [False, True])
+def test_provisioning_waits_for_verified_even_with_publication(setup, monkeypatch, configured):
     server, store, arguments = setup
     monkeypatch.setattr("dnsid.foundry._workflow.time.sleep", lambda delay: None)
     server.status = "PROVISIONING"
-    publication, server.publication = server.publication, None
+    publication = server.publication
+    if not configured:
+        server.publication = None
     reads = 0
     original = server.get_registration
 
@@ -1030,6 +961,8 @@ def test_provisioning_without_publication_waits(setup, monkeypatch):
         nonlocal reads
         reads += 1
         if reads == 3:
+            assert server.prepare_calls == 0 and not server.submitted
+            server.status = "VERIFIED"
             server.publication = publication
         return original(domain)
 
@@ -1042,7 +975,6 @@ def test_provisioning_without_publication_waits(setup, monkeypatch):
 def test_late_issuance_signature_resumes_on_next_active(setup, monkeypatch):
     server, store, arguments = setup
     monkeypatch.setattr("dnsid.foundry._workflow.time.sleep", lambda delay: None)
-    server.status = "PROVISIONING"
     original = server.submit_prepared_event
     late = True
 
@@ -1060,7 +992,7 @@ def test_late_issuance_signature_resumes_on_next_active(setup, monkeypatch):
         with pytest.raises(FoundryDeadline):
             identity.active(timeout=0.05)
         assert saved(store)["phase"] == "identity-known"
-        assert server.status == "PROVISIONING"
+        assert server.status == "VERIFIED"
         late = False
         identity.active()
         assert identity.state == "ACTIVE"
@@ -1071,7 +1003,6 @@ def test_late_issuance_signature_resumes_on_next_active(setup, monkeypatch):
 @pytest.mark.parametrize("state", ["prepared", "submitting", "accepted"])
 def test_saved_proof_pending_operation_resumes_without_proof(setup, state):
     server, store, arguments = setup
-    server.status = "PROVISIONING"
     with create("billing-agent", **arguments) as identity:
         key = (server._base_url, ORG, "billing-agent")
         with store.lock(key):
@@ -1132,7 +1063,7 @@ def test_stateless_replica_after_rotation_recovers_initial_issuance(setup, evide
         server.history.append(SimpleNamespace(index=1, data=data, event=parse_c2sp_event_entry(data)))
     server.provider = rotated
     server.public_provider = original if evidence == "wrong-ku" else rotated
-    server.replay_status = "provider_deferred"
+    server.converged = True
     arguments["key_provider"] = rotated
     replica = FileFoundryStore(store.directory.parent / "rotated-replica")
     arguments["store"] = replica
@@ -1506,8 +1437,6 @@ def test_core_does_not_reexport_foundry_create():
 )
 def test_interruption_at_each_durable_boundary(setup, boundary):
     server, store, arguments = setup
-    server.proof_required = True
-    server.status = "PROVISIONING"
     save = store.save
     failures = []
 
