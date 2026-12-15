@@ -1,4 +1,26 @@
 
+## [0.40.0] - 2026-12-15
+
+**[Upgrade guide](https://github.com/dnsid-ai/dnsid-py/blob/main/UPGRADING-0.40.0.md)** — Check pinned profiles, Live registration and OIDC verification before upgrading.
+
+### Chores
+
+- chore(deps): update workflow pins and group Dependabot updates ([#175](https://github.com/dnsid-ai/dnsid-py/pull/175))
+
+### Documentation
+
+- docs: document safe upgrades to v0.40.0 and key recovery precautions ([#178](https://github.com/dnsid-ai/dnsid-py/pull/178))
+
+### Features
+
+- feat: continue Foundry Live creation without the registration proof exchange (#151) ([#152](https://github.com/dnsid-ai/dnsid-py/pull/152))
+- feat(foundry): add id.rotate() for E7 operational key rotation ([#154](https://github.com/dnsid-ai/dnsid-py/pull/154))
+- feat: support C2SP trust catalogs and opt-in advertised log discovery ([#172](https://github.com/dnsid-ai/dnsid-py/pull/172))
+- feat(registry)!: align Live creation and ISSUANCE with compliance #86 ([#173](https://github.com/dnsid-ai/dnsid-py/pull/173))
+- feat: add RFC 9449 DPoP proofs and opt-in OIDC token binding ([#177](https://github.com/dnsid-ai/dnsid-py/pull/177))
+- feat(foundry): default to managed log trust when omitted ([#170](https://github.com/dnsid-ai/dnsid-py/pull/170))
+
+
 ## [0.39.1] - 2026-12-09
 
 ### Bug Fixes
