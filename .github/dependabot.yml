@@ -1,12 +1,18 @@
 version: 2
 updates:
   - package-ecosystem: "pip"
+    groups:
+      pip-updates:
+        patterns: ["*"]
     directory: "/"
     schedule:
       interval: "weekly"
     cooldown:
       default-days: 7
   - package-ecosystem: "github-actions"
+    groups:
+      github-actions-updates:
+        patterns: ["*"]
     directory: "/"
     schedule:
       interval: "weekly"
