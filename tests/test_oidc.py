@@ -280,10 +280,10 @@ def test_exchange_posts_expected_form(monkeypatch, ec_provider):
         },
     )
 
-    def post_form(url: str, form: dict[str, str], *_args) -> dict:
+    def post_form(url: str, form: dict[str, str], *_args) -> tuple[dict, None]:
         seen["url"] = url
         seen["form"] = form
-        return {"access_token": "tok", "token_type": "Bearer", "expires_in": 60}
+        return {"access_token": "tok", "token_type": "Bearer", "expires_in": 60}, None
 
     monkeypatch.setattr("dnsid.oidc._post_form_json", post_form)
     result = oidc.exchange_oidc_token(

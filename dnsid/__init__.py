@@ -98,6 +98,19 @@ from .config_loading import (
     registry_client_from_environment,
 )
 from .conformance import SDK_CONFORMANCE, SDKConformance
+from .dpop import (
+    DPoPPolicy,
+    DPoPProof,
+    DPoPRequest,
+    DPoPResourceState,
+    DPoPTokenEvidence,
+    VerifiedDPoPProof,
+    attach_dpop_proof,
+    create_dpop_proof,
+    read_dpop_nonce,
+    read_dpop_resource_response,
+    verify_dpop_proof,
+)
 from .enums import (
     AgentState,
     DNSSECMode,
@@ -210,6 +223,7 @@ from .oidc import (
     OIDCAssertionOptions,
     OIDCConfig,
     OIDCDiscoveryDocument,
+    OIDCDPoPOptions,
     OIDCProfile,
     OIDCTokenExchangeOptions,
     OIDCTokenResponse,
@@ -318,7 +332,20 @@ __all__ = [
     "JoseConfig",
     "HttpSignatureProfile",
     "HttpMessageSignatureConfig",
+    # DPoP profile
+    "DPoPPolicy",
+    "DPoPProof",
+    "DPoPRequest",
+    "DPoPResourceState",
+    "DPoPTokenEvidence",
+    "VerifiedDPoPProof",
+    "create_dpop_proof",
+    "verify_dpop_proof",
+    "attach_dpop_proof",
+    "read_dpop_nonce",
+    "read_dpop_resource_response",
     # OIDC profile
+    "OIDCDPoPOptions",
     "OIDCProfile",
     "OIDCConfig",
     "OIDCAssertionOptions",

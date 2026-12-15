@@ -81,7 +81,7 @@ method or trust root; configure a matching reader (see the
 ## What's in the SDK
 
 - **Core protocol** — `IdentityManager` drives every protocol operation: domain verification, TXT-record creation and publication, key rotation, and lifecycle-event signing.
-- **Application profiles** (not part of the core protocol): JWT/JWS ([JOSE](https://github.com/dnsid-ai/dnsid-py/blob/main/docs/reference/profile-jose.md)), [RFC 9421 HTTP Message Signatures](https://github.com/dnsid-ai/dnsid-py/blob/main/docs/reference/profile-http-signatures.md), [Web Bot Auth](https://github.com/dnsid-ai/dnsid-py/blob/main/docs/reference/profile-web-bot-auth.md), and [OIDC](https://github.com/dnsid-ai/dnsid-py/blob/main/docs/reference/profile-oidc.md).
+- **Application profiles** (not part of the core protocol): JWT/JWS ([JOSE](https://github.com/dnsid-ai/dnsid-py/blob/main/docs/reference/profile-jose.md)), [RFC 9421 HTTP Message Signatures](https://github.com/dnsid-ai/dnsid-py/blob/main/docs/reference/profile-http-signatures.md), [Web Bot Auth](https://github.com/dnsid-ai/dnsid-py/blob/main/docs/reference/profile-web-bot-auth.md), [DPoP](https://github.com/dnsid-ai/dnsid-py/blob/main/docs/reference/profile-dpop.md), and [OIDC](https://github.com/dnsid-ai/dnsid-py/blob/main/docs/reference/profile-oidc.md).
 - **Key management** — private keys stay behind the `KeyProvider` interface: file-backed with `LocalKeyProvider`, or externalized entirely with `AwsKmsKeyProvider`, `GoogleKmsKeyProvider` (with the `gcp` extra), or your own KMS/HSM-backed implementation.
 - **Transparency log** — a ready-made C2SP tile-log `LogReader` (`dnsid.c2sp_tlog`).
 - **Registry client** — operator-side registration and publication workflows.
@@ -281,6 +281,48 @@ issuer mode, pass `issuer`, `discovery_url`, or `token_endpoint` as needed.
 Minting a token only proves the agent could sign a DNSid assertion at exchange
 time. Relying parties must still verify the returned OIDC token and perform the
 DNSid subject status/revocation checks required by their trust policy.
+
+### Binding an access token to a proof key (RFC 9449)
+
+OIDC exchanges request Bearer tokens by default. To require DPoP, supply a
+dedicated, persistent `proof_keys` provider. Keep the returned `dpop_jkt`
+with the credentials. Rotation does not rebind them.
+
+```python
+from dnsid import (
+    OIDCDPoPOptions, OIDCTokenExchangeOptions, attach_dpop_proof,
+    read_dpop_resource_response, verification_budget,
+)
+
+with verification_budget(30):
+    token = oidc.exchange_oidc_token(OIDCTokenExchangeOptions(
+        issuer=issuer, audience=audience, dpop=OIDCDPoPOptions(proof_keys),
+    ))
+    request = client.build_request("GET", resource_url)
+    attach_dpop_proof(request, key_provider=proof_keys,
+                      access_token=token.access_token, expected_jkt=token.dpop_jkt)
+    response = client.send(request, auth=None, follow_redirects=False)
+    state = read_dpop_resource_response(response)
+```
+
+Use an HTTPX client without automatic retries. Pass `state` to the next
+attachment for that resource server only. For the authorization server,
+use `token.dpop_nonce` or `OAuthError.dpop_nonce` in the next
+`OIDCDPoPOptions` for that issuer. A nonce challenge requires a new request
+and proof. Retry only if safe, within the original deadline.
+
+On receipt, call `verify_dpop_proof` with uncombined header lines, the trusted
+external HTTPS URI and an atomic replay store shared by all replicas. For
+`protected-resource`, validate the exact access token and return
+`DPoPTokenEvidence` with its authenticated `cnf.jkt` and expiry. The Bearer
+verifier rejects tokens with `cnf`. For `standalone`, supply your own key
+trust check. Proofs do not establish DNSid identity or cover the body or query.
+
+At a token endpoint, use `token-endpoint` alongside the normal grant and
+client checks. If you issue a refresh token to a public client, store the
+verified proof's `jkt` with it. On redemption, require a fresh proof and
+compare its `jkt` with that binding in `DPoPPolicy.after_signature` before
+issuing tokens.
 
 ### Signing and verifying HTTP requests (RFC 9421)
 

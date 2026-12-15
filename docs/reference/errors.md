@@ -211,7 +211,7 @@ OIDC token endpoint returned an OAuth error response.
 ### `OAuthError` constructor
 
 ```python
-OAuthError(error: str = '', error_description: str = '') -> None
+OAuthError(error: str = '', error_description: str = '', dpop_nonce: str | None = None) -> None
 ```
 
 Initialize from an OAuth error response.
@@ -220,6 +220,7 @@ Initialize from an OAuth error response.
 
 - `error` (`str`): OAuth 2.0 error code returned by the token endpoint. — default `''`
 - `error_description` (`str`): Human-readable description from the response, if any. — default `''`
+- `dpop_nonce` (`str | None`): Nonce for a fresh proof to this authorization server only. — default `None`
 
 ## `DNSSECState`
 
