@@ -1,5 +1,7 @@
 # dnsid-py
 
+**[Upgrade to 0.40.0](UPGRADING-0.40.0.md)** — Check pinned profiles, Live registration and OIDC verification before upgrading.
+
 Python SDK for the [DNSid Protocol](https://datatracker.ietf.org/doc/draft-ihsanullah-dnsid/) — agent identity management and verification.
 
 DNSid lets agents publish a cryptographically signed identity record in DNS and verify the identities of other agents before exchanging data.

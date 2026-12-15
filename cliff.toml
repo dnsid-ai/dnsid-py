@@ -3,6 +3,9 @@ header = ""
 body = """
 {% if version %}\
 ## [{{ version | trim_start_matches(pat="v") }}] - {{ timestamp | date(format="%Y-%m-%d") }}
+{% if version == "v0.40.0" %}
+**[Upgrade guide](https://github.com/dnsid-ai/dnsid-py/blob/main/UPGRADING-0.40.0.md)** — Check pinned profiles, Live registration and OIDC verification before upgrading.
+{% endif %}\
 {% else %}\
 ## [unreleased]
 {% endif %}\
