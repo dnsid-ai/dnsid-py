@@ -22,6 +22,7 @@ import httpx
 from ._crypto import jwk_from_dict, verify_signature
 from ._utils import b64url_decode, b64url_encode, normalize_fqdn
 from ._verification_budget import bounded_http_timeout, remaining_seconds, verification_operation
+from .dpop import DPoPPolicy, Fields, _validate_token, create_dpop_proof, read_dpop_nonce
 from .enums import VerificationCode
 from .exceptions import ArgumentError, DNSidError, VerificationError
 from .interfaces import IdentityResolver, KeyProvider
@@ -43,13 +44,17 @@ class NetworkError(DNSidError):
 class OAuthError(DNSidError):
     """OIDC token endpoint returned an OAuth error response."""
 
-    def __init__(self, error: str = "", error_description: str = "") -> None:
+    def __init__(
+        self, error: str = "", error_description: str = "", dpop_nonce: str | None = None
+    ) -> None:
         """Initialize from an OAuth error response.
 
         Args:
             error: OAuth 2.0 error code returned by the token endpoint.
             error_description: Human-readable description from the response, if any.
+            dpop_nonce: Nonce for a fresh proof to this authorization server only.
         """
+        self.dpop_nonce = dpop_nonce
         self.error = error
         self.error_description = error_description
         super().__init__(error_description or error or "OIDC token exchange failed")
@@ -99,6 +104,18 @@ class OIDCAssertionOptions:
 
 
 @dataclass
+class OIDCDPoPOptions:
+    """Opt in with a persistent proof key. Scope nonce to this authorization server only."""
+
+    key_provider: KeyProvider
+    expected_jkt: str | None = None
+    nonce: str | None = None
+    policy: DPoPPolicy = field(default_factory=DPoPPolicy)
+    extra_headers: Fields | None = None
+    extra_claims: Fields | None = None
+
+
+@dataclass
 class OIDCTokenExchangeOptions:
     """Specify how to exchange a DNSid assertion for tokens at an OIDC issuer.
 
@@ -106,6 +123,7 @@ class OIDCTokenExchangeOptions:
     ``server_url`` or ``discovery_url``; a ``token_endpoint`` skips discovery.
     Empty fields fall back to the corresponding ``OIDCConfig`` defaults. When
     ``assertion`` is empty, a fresh assertion is created for the exchange.
+    Set ``dpop`` to OIDCDPoPOptions to require a DPoP token instead of Bearer.
     """
 
     issuer: str = ""
@@ -118,6 +136,7 @@ class OIDCTokenExchangeOptions:
     assertion_expiry: datetime.timedelta | None = None
     http_client: httpx.Client | None = field(default=None, repr=False, compare=False)
     timeout: _Timeout | None = None
+    dpop: OIDCDPoPOptions | None = None
 
 
 @dataclass
@@ -141,7 +160,8 @@ class OIDCTokenResponse:
 
     Includes the issued tokens plus the exchange context: the issuer and token
     endpoint used, the requested audience and scope, and the validity window of
-    the assertion that was presented.
+    the assertion that was presented. Persist dpop_jkt with bound credentials.
+    Keep dpop_nonce separate from resource-server and ID-token nonces.
     """
 
     access_token: str
@@ -156,6 +176,8 @@ class OIDCTokenResponse:
     requested_scope: str = ""
     assertion_issued_at: datetime.datetime | None = None
     assertion_expires_at: datetime.datetime | None = None
+    dpop_jkt: str | None = None
+    dpop_nonce: str | None = None
 
 
 @dataclass
@@ -194,6 +216,7 @@ class _TokenExchangeTarget:
     token_endpoint: str
     http_client: httpx.Client | None
     timeout: _Timeout | None
+    metadata: dict[str, Any]
 
 
 class OIDCProfile:
@@ -384,6 +407,7 @@ class OIDCProfile:
             issuer=issuer, token_endpoint=token_endpoint, jwks_uri=jwks_uri, raw=data
         )
 
+    @verification_operation
     def exchange_oidc_token(self, opts: OIDCTokenExchangeOptions) -> OIDCTokenResponse:
         """Exchange a JWT bearer assertion for tokens at the issuer.
 
@@ -403,10 +427,11 @@ class OIDCProfile:
             NetworkError: On transport failure or a disallowed redirect.
             OAuthError: If the token endpoint returns an OAuth error response.
             VerificationError: With ``VerificationCode.RECORD_INVALID`` if the
-                response is malformed or lacks a Bearer access token.
+                response is malformed or the token type differs from the requested type.
         """
         if not opts.audience:
             raise ArgumentError("audience is required")
+        dpop = replace(opts.dpop) if opts.dpop is not None else None
         target = self._resolve_token_exchange_target(opts)
         assertion = opts.assertion or self.create_oidc_assertion(
             OIDCAssertionOptions(target.issuer, expiry=opts.assertion_expiry)
@@ -430,23 +455,44 @@ class OIDCProfile:
         if scope:
             form["scope"] = scope
 
-        data = _post_form_json(
+        proof = jkt = None
+        if dpop is not None:
+            name = "dpop_signing_alg_values_supported"
+            advertised = target.metadata.get(name)
+            if name in target.metadata and not isinstance(advertised, list):
+                raise VerificationError(VerificationCode.RECORD_INVALID, "invalid DPoP metadata")
+            jkt = dpop.expected_jkt
+            if jkt is None:
+                jkt = dpop.key_provider.signing_key().thumbprint()
+            proof = create_dpop_proof(
+                purpose="token-endpoint", method="POST", uri=target.token_endpoint,
+                key_provider=dpop.key_provider, expected_jkt=jkt, nonce=dpop.nonce,
+                advertised_algorithms=tuple(advertised) if advertised is not None else None,
+                policy=dpop.policy,
+                extra_headers=dpop.extra_headers, extra_claims=dpop.extra_claims,
+            )
+        data, nonce = _post_form_json(
             target.token_endpoint,
             form,
             self._transport_config,
             target.http_client,
             target.timeout,
             self._config.allow_http_loopback_issuer,
+            proof,
         )
-        access_token = str(data.get("access_token") or "")
+        access_token = data.get("access_token")
         token_type = str(data.get("token_type") or "")
-        if not access_token:
+        if not isinstance(access_token, str) or not access_token:
             raise VerificationError(
                 VerificationCode.RECORD_INVALID, "OIDC token response missing access_token"
             )
-        if token_type.lower() != "bearer":
+        expected = "DPoP" if dpop is not None else "Bearer"
+        if dpop is not None:
+            _validate_token(access_token)
+        if token_type.lower() != expected.lower():
             raise VerificationError(
-                VerificationCode.RECORD_INVALID, "OIDC token response token_type must be Bearer"
+                VerificationCode.RECORD_INVALID,
+                f"OIDC token response token_type must be {expected}",
             )
         expires_in = data.get("expires_in")
         return OIDCTokenResponse(
@@ -462,6 +508,8 @@ class OIDCProfile:
             requested_scope=scope,
             assertion_issued_at=assertion_issued_at,
             assertion_expires_at=assertion_expires_at,
+            dpop_jkt=jkt,
+            dpop_nonce=nonce,
         )
 
     def mint_oidc_token(self, opts: OIDCTokenExchangeOptions) -> OIDCTokenResponse:
@@ -498,6 +546,8 @@ class OIDCProfile:
         self, opts: OIDCTokenExchangeOptions
     ) -> _TokenExchangeTarget:
         http_client = opts.http_client if opts.http_client is not None else self._config.http_client
+        if http_client is not None and "DPoP" in http_client.headers:
+            raise ArgumentError("conflicting DPoP header")
         timeout = opts.timeout if opts.timeout is not None else self._config.timeout
         issuer = _first_non_empty(opts.issuer, self._config.default_issuer)
         server_url = _first_non_empty(opts.server_url, self._config.default_server_url)
@@ -510,8 +560,9 @@ class OIDCProfile:
         if issuer:
             issuer = _validate_exact_oidc_issuer(issuer, self._config)
 
+        metadata: dict[str, Any] = {}
         if server_url and not issuer:
-            issuer = self._discover_issuer_only(
+            issuer, metadata = self._discover_issuer_only(
                 discovery_url or _discovery_url(server_url),
                 http_client,
                 timeout,
@@ -519,6 +570,7 @@ class OIDCProfile:
         elif discovery_url:
             doc = self._discover_oidc_document(issuer or None, discovery_url, http_client, timeout)
             issuer = doc.issuer
+            metadata = doc.raw
             if not token_endpoint and not server_url:
                 token_endpoint = doc.token_endpoint
         elif not issuer:
@@ -526,6 +578,7 @@ class OIDCProfile:
         elif not token_endpoint and not server_url:
             doc = self.discover_oidc_issuer(issuer, http_client=http_client, timeout=timeout)
             token_endpoint = doc.token_endpoint
+            metadata = doc.raw
 
         if token_endpoint:
             token_endpoint = _validate_configured_endpoint(token_endpoint, "token endpoint")
@@ -541,6 +594,7 @@ class OIDCProfile:
             token_endpoint=token_endpoint,
             http_client=http_client,
             timeout=timeout,
+            metadata=metadata,
         )
 
     def _discover_issuer_only(
@@ -548,7 +602,7 @@ class OIDCProfile:
         discovery_url: str,
         http_client: httpx.Client | None,
         timeout: _Timeout | None,
-    ) -> str:
+    ) -> tuple[str, dict[str, Any]]:
         url = _validate_configured_endpoint(discovery_url, "discovery URL")
         data = _get_json(
             url,
@@ -557,7 +611,7 @@ class OIDCProfile:
             timeout,
             self._config.allow_http_loopback_issuer,
         )
-        return _validate_discovered_issuer(_require_str(data, "issuer"), self._config)
+        return _validate_discovered_issuer(_require_str(data, "issuer"), self._config), data
 
     @verification_operation
     def verify_oidc_token(
@@ -569,6 +623,7 @@ class OIDCProfile:
     ) -> VerifiedOIDCSubject:
         """Verify an OIDC-issued token and optionally its DNSid subject.
 
+        Rejects tokens with a cnf claim because this verifier cannot check possession.
         Enforces the issuer allowlist and exact issuer/audience/azp claims,
         restricts the JWT header and signing algorithm, fetches the issuer's
         JWKS via discovery, verifies the signature, and validates the time
@@ -600,6 +655,10 @@ class OIDCProfile:
             raise ArgumentError("audience is required")
 
         header, claims = _decode_jwt(token)
+        if "cnf" in claims:
+            raise VerificationError(
+                VerificationCode.RECORD_INVALID, "OIDC tokens with cnf require proof of possession"
+            )
         _validate_protected_header(header, self._config.allowed_token_algorithms)
         _validate_token_times(claims, self._config.clock_skew)
         if claims.get("iss") != issuer:
@@ -890,14 +949,18 @@ def _post_form_json(
     http_client: httpx.Client | None = None,
     timeout: _Timeout | None = None,
     allow_http_loopback: bool = False,
-) -> dict[str, Any]:
+    proof: str | None = None,
+) -> tuple[dict[str, Any], str | None]:
     loopback_host = _loopback_http_host(url)
     if loopback_host is not None and not allow_http_loopback:
         raise ArgumentError("OIDC loopback HTTP requires explicit opt-in")
 
-    def read(client: httpx.Client) -> dict[str, Any]:
+    def read(client: httpx.Client) -> tuple[dict[str, Any], str | None]:
+        headers = {"Accept": "application/json"}
+        if proof is not None:
+            headers["DPoP"] = proof
         with client.stream(
-            "POST", url, data=form, headers={"Accept": "application/json"},
+            "POST", url, data=form, headers=headers,
             follow_redirects=False,
             timeout=bounded_http_timeout(timeout if timeout is not None else client.timeout),
         ) as response:
@@ -909,16 +972,24 @@ def _post_form_json(
                 if len(body) + len(chunk) > _MAX_BODY_BYTES:
                     raise NetworkError("OIDC response body too large")
                 body.extend(chunk)
+            nonce = read_dpop_nonce(response.headers) if proof is not None else None
             buffered = httpx.Response(response.status_code, content=bytes(body))
             if response.status_code != 200:
                 try:
                     data = buffered.json()
                 except Exception:
                     data = {}
+                if not isinstance(data, dict):
+                    data = {}
+                if (proof is not None and data.get("error") == "use_dpop_nonce"
+                        and (response.status_code != 400 or not nonce)):
+                    raise VerificationError(
+                        VerificationCode.RECORD_INVALID, "invalid DPoP nonce challenge"
+                    )
                 raise OAuthError(
-                    str(data.get("error") or ""), str(data.get("error_description") or "")
+                    str(data.get("error") or ""), str(data.get("error_description") or ""), nonce
                 )
-            return _response_json(buffered)
+            return _response_json(buffered), nonce
 
     try:
         if http_client is not None:

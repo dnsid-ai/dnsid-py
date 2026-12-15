@@ -32,6 +32,10 @@
     "slug": "reference/py/profile-web-bot-auth"
   },
   {
+    "label": "Profile: DPoP",
+    "slug": "reference/py/profile-dpop"
+  },
+  {
     "label": "Profile: OIDC",
     "slug": "reference/py/profile-oidc"
   },

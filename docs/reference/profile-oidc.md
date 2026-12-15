@@ -136,7 +136,7 @@ and POSTs a ``jwt-bearer`` grant to the token endpoint.
 - `ArgumentError`: If required options are missing or invalid, or a supplied assertion's audience does not exactly match the issuer.
 - `NetworkError`: On transport failure or a disallowed redirect.
 - `OAuthError`: If the token endpoint returns an OAuth error response.
-- `VerificationError`: With ``VerificationCode.RECORD_INVALID`` if the response is malformed or lacks a Bearer access token.
+- `VerificationError`: With ``VerificationCode.RECORD_INVALID`` if the response is malformed or the token type differs from the requested type.
 
 ### `mint_oidc_token`
 
@@ -186,6 +186,7 @@ OIDCProfile.verify_oidc_token(token: str, opts: VerifyOIDCTokenOptions, *, peer_
 
 Verify an OIDC-issued token and optionally its DNSid subject.
 
+Rejects tokens with a cnf claim because this verifier cannot check possession.
 Enforces the issuer allowlist and exact issuer/audience/azp claims,
 restricts the JWT header and signing algorithm, fetches the issuer's
 JWKS via discovery, verifies the signature, and validates the time
@@ -233,6 +234,14 @@ Specify how to build a signed OIDC JWT bearer assertion.
 ``additional_claims`` are merged into the JWT payload; reserved JWT claims
 may not be overridden.
 
+## `OIDCDPoPOptions`
+
+```python
+from dnsid import OIDCDPoPOptions
+```
+
+Opt in with a persistent proof key. Scope nonce to this authorization server only.
+
 ## `OIDCTokenExchangeOptions`
 
 ```python
@@ -245,6 +254,7 @@ Specify how to exchange a DNSid assertion for tokens at an OIDC issuer.
 ``server_url`` or ``discovery_url``; a ``token_endpoint`` skips discovery.
 Empty fields fall back to the corresponding ``OIDCConfig`` defaults. When
 ``assertion`` is empty, a fresh assertion is created for the exchange.
+Set ``dpop`` to OIDCDPoPOptions to require a DPoP token instead of Bearer.
 
 ## `OIDCTokenResponse`
 
@@ -256,7 +266,8 @@ Hold the result of a successful OIDC JWT bearer token exchange.
 
 Includes the issued tokens plus the exchange context: the issuer and token
 endpoint used, the requested audience and scope, and the validity window of
-the assertion that was presented.
+the assertion that was presented. Persist dpop_jkt with bound credentials.
+Keep dpop_nonce separate from resource-server and ID-token nonces.
 
 ## `OIDCDiscoveryDocument`
 
