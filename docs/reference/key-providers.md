@@ -290,6 +290,10 @@ Create a provider and resolve all key IDs/aliases to canonical KMS key IDs.
 Makes a ``GetPublicKey`` call for every configured key ID to resolve aliases
 and warm the JWK cache.
 
+**Raises:**
+
+- `ArgumentError`: If configuration is invalid, a key fails validation, or state contains duplicate canonical KMS key IDs or duplicate public keys across distinct KMS key IDs.
+
 ### `state_snapshot`
 
 ```python
@@ -379,7 +383,7 @@ Generate a new KMS key in the pending state.
 
 **Raises:**
 
-- `ArgumentError`: If key creation succeeds but the public key cannot be loaded.
+- `ArgumentError`: If key creation succeeds but the public key cannot be loaded, or if KMS returns a key ID or public key that is already tracked by this provider.
 
 ### `activate`
 
@@ -402,8 +406,8 @@ AwsKmsKeyProvider.supersede(kid: str, *, allow_active: bool = False) -> None
 Remove a retained key, or the active key after verified cross-provider rotation.
 
 ``allow_active`` is reserved for an accepted, publicly verified rotation.
-Schedules KMS key deletion first when
-``schedule_key_deletion_on_supersede`` is enabled.
+Schedules KMS key deletion when ``schedule_key_deletion_on_supersede``
+is enabled; restores local state and cache if deletion scheduling fails.
 
 **Raises:**
 
