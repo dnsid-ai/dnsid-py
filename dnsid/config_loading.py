@@ -525,9 +525,12 @@ def construct_identity_manager(
             deps.entity_key_provider = LocalKeyProvider.from_private_jwk(source.entity_key_path)
             configured_entity = True
     owned_registry = None
-    if deps.log_registry is None and _has_trust(loaded.log_trust):
-        owned_registry = _log_registry_from_trust(loaded.log_trust, loaded.dnsid.transport)
-        deps.log_registry = owned_registry
+    if deps.log_registry is None:
+        if not isinstance(loaded.log_trust, LogTrust):
+            raise ArgumentError("loaded.log_trust must be a LogTrust")
+        if _has_trust(loaded.log_trust):
+            owned_registry = _log_registry_from_trust(loaded.log_trust, loaded.dnsid.transport)
+            deps.log_registry = owned_registry
     try:
         manager = IdentityManager(loaded.dnsid, key_provider, deps)
     except BaseException:
@@ -598,6 +601,12 @@ def _log_registry_from_trust(trust: LogTrust, transport: TransportConfig) -> Log
             raise
         registry._owned_resources.append(fetcher)
         return registry
+    if trust.policy_document is not None:
+        if not isinstance(trust.policy_document, bytes) or not trust.policy_document.strip():
+            raise ArgumentError("log_trust.policy_document must be nonempty bytes")
+    if trust.policy_url is not None:
+        if not isinstance(trust.policy_url, str) or not trust.policy_url.strip():
+            raise ArgumentError("log_trust.policy_url must be a nonempty HTTPS URL")
     return create_c2sp_tlog_verification_registry(
         C2spTlogVerificationOptions(
             trust_profiles=trust.profiles,

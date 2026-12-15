@@ -154,6 +154,10 @@ def create_c2sp_tlog_verification_registry(
         raise ArgumentError(
             "c2sp-tlog transport_config is mutually exclusive with resource_fetcher"
         )
+    if options.policy_url is not None:
+        _validate_policy_url(options.policy_url)
+    elif has_document and not isinstance(options.policy_document, bytes):
+        raise ArgumentError("c2sp-tlog policy_document must be bytes")
     fetcher: C2spBoundedResourceFetcher = (
         options.resource_fetcher
         if options.resource_fetcher is not None
@@ -161,7 +165,12 @@ def create_c2sp_tlog_verification_registry(
     )
     # The registry can later construct a public reader even when the policy was
     # supplied as bytes, so reject an insufficient custom fetcher at creation.
-    validate_resource_fetcher_capabilities(fetcher)
+    try:
+        validate_resource_fetcher_capabilities(fetcher)
+    except BaseException:
+        if options.resource_fetcher is None and isinstance(fetcher, SafeC2spResourceFetcher):
+            fetcher.close()
+        raise
 
     checkpoint_store = options.trusted_checkpoint_store
     if checkpoint_store is None:
@@ -187,53 +196,56 @@ def create_c2sp_tlog_verification_registry(
             raise
         return registry
 
-    if options.policy_url is not None:
-        _validate_policy_url(options.policy_url)
-        document = fetch_bounded_bytes(fetcher, options.policy_url, options.max_policy_bytes)
-    else:
-        if not isinstance(options.policy_document, bytes):
-            raise ArgumentError("c2sp-tlog policy_document must be bytes")
-        document = options.policy_document
-
     try:
-        policy_text = document.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise C2spTlogVerificationError("c2sp-tlog policy document must be UTF-8") from exc
-    policy = parse_c2sp_policy_file(policy_text)
-    if options.bundle_verifier_keys:
-        for origin in policy.origins:
-            normalized_origin_policy(policy, origin)
-        _validate_direct_bundle_verifier_keys(bundle_keys, _policy_file_keys(policy))
-    max_bundle_lifetime_ms = (
-        options.max_bundle_lifetime_ms or _DEFAULT_MAX_BUNDLE_LIFETIME_MS
-    )
-    reader_options = C2spTlogReaderOptions(
-        policy=policy,
-        transport=fetcher,
-        scan_limits=options.scan_limits,
-        migration_limits=(
-            options.migration_limits or C2spMigrationVerificationLimits()
-        ),
-        checkpoint_store=checkpoint_store,
-        checkpoint_freshness_ms=options.checkpoint_freshness_ms,
-        max_clock_skew_ms=options.max_clock_skew_ms,
-        bundle_policy_document=document if has_bundle_trust else None,
-        bundle_keys=list(bundle_keys),
-        bundle_checkpoint_freshness_ms=(
-            options.checkpoint_freshness_ms or max_bundle_lifetime_ms
-        ),
-        max_bundle_lifetime_ms=max_bundle_lifetime_ms,
-        max_bundle_bytes=options.max_stream_bundle_bytes,
-        max_bundle_events=options.max_stream_bundle_events,
-        require_stream_bundle=options.require_stream_bundle,
-    )
+        if options.policy_url is not None:
+            document = fetch_bounded_bytes(fetcher, options.policy_url, options.max_policy_bytes)
+        else:
+            if not isinstance(options.policy_document, bytes):
+                raise ArgumentError("c2sp-tlog policy_document must be bytes")
+            document = options.policy_document
 
-    def reader(lr: str) -> C2spTlogReader:
-        return C2spTlogReader(lr, reader_options)
+        try:
+            policy_text = document.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise C2spTlogVerificationError("c2sp-tlog policy document must be UTF-8") from exc
+        policy = parse_c2sp_policy_file(policy_text)
+        if options.bundle_verifier_keys:
+            for origin in policy.origins:
+                normalized_origin_policy(policy, origin)
+            _validate_direct_bundle_verifier_keys(bundle_keys, _policy_file_keys(policy))
+        max_bundle_lifetime_ms = (
+            options.max_bundle_lifetime_ms or _DEFAULT_MAX_BUNDLE_LIFETIME_MS
+        )
+        reader_options = C2spTlogReaderOptions(
+            policy=policy,
+            transport=fetcher,
+            scan_limits=options.scan_limits,
+            migration_limits=(
+                options.migration_limits or C2spMigrationVerificationLimits()
+            ),
+            checkpoint_store=checkpoint_store,
+            checkpoint_freshness_ms=options.checkpoint_freshness_ms,
+            max_clock_skew_ms=options.max_clock_skew_ms,
+            bundle_policy_document=document if has_bundle_trust else None,
+            bundle_keys=list(bundle_keys),
+            bundle_checkpoint_freshness_ms=(
+                options.checkpoint_freshness_ms or max_bundle_lifetime_ms
+            ),
+            max_bundle_lifetime_ms=max_bundle_lifetime_ms,
+            max_bundle_bytes=options.max_stream_bundle_bytes,
+            max_bundle_events=options.max_stream_bundle_events,
+            require_stream_bundle=options.require_stream_bundle,
+        )
 
-    registry.register("c2sp-tlog", reader)
-    reader_options.migration_reader_factory = registry.new_reader
-    return registry
+        def reader(lr: str) -> C2spTlogReader:
+            return C2spTlogReader(lr, reader_options)
+
+        registry.register("c2sp-tlog", reader)
+        reader_options.migration_reader_factory = registry.new_reader
+        return registry
+    except BaseException:
+        registry.close()
+        raise
 
 
 def _add_profiles(
@@ -289,6 +301,16 @@ def _validate_direct_bundle_verifier_keys(
 
 
 def _validate_policy_url(url: str) -> None:
+    if (
+        not isinstance(url, str)
+        or not url
+        or url.strip() != url
+        or "#" in url
+        or any(ord(c) <= 0x20 or ord(c) == 0x7F for c in url)
+    ):
+        raise ArgumentError(
+            "c2sp-tlog policy_url must be an absolute HTTPS URL without userinfo or fragment"
+        )
     try:
         parsed = urlsplit(url)
         parsed.port

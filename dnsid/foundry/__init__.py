@@ -2,6 +2,8 @@
 
 ``create(name)`` loads SDK environment configuration. Applications composing file
 and code configuration pass ``config=LoadedConfig(...)`` and a separate credential.
+When neither ``config.log_trust`` nor ``deps.log_registry`` is supplied, ``create()``
+defaults to DNSid-managed log trust (``LogTrust(managed=True)``).
 Call ``identity.active()`` to complete public readiness; no background task runs.
 Create the provider's signing key first; create never provisions or selects a key.
 

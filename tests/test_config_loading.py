@@ -610,6 +610,26 @@ def test_discovery_config_requires_explicit_exclusive_opt_in(tmp_path):
                   {"discovery": True, "managed": True}, {"profiles": []}):
         with pytest.raises(ArgumentError):
             construct_identity_manager(load_file(_write_file(tmp_path, {"logTrust": trust})))
+    for invalid in (
+        LogTrust(policy_document=b""),
+        LogTrust(policy_document=b"   "),
+        LogTrust(policy_url=""),
+        LogTrust(policy_url="   "),
+        LogTrust(policy_url=" https://policy.example/p "),
+        LogTrust(policy_url="https://policy.example/p#"),
+        LogTrust(policy_url="https://policy.example/p\n"),
+    ):
+        with pytest.raises(ArgumentError):
+            construct_identity_manager(LoadedConfig(log_trust=invalid))
+    for non_log_trust in (None, {}, "managed"):
+        with pytest.raises(ArgumentError, match="LogTrust"):
+            construct_identity_manager(LoadedConfig(log_trust=non_log_trust))  # type: ignore[arg-type]
+        registry = LogRegistry()
+        with construct_identity_manager(
+            LoadedConfig(log_trust=non_log_trust),  # type: ignore[arg-type]
+            deps=IdentityManagerDependencies(log_registry=registry),
+        ) as manager:
+            assert manager._log_registry is registry
     loaded = load_file(_write_file(tmp_path, {"logTrust": {"discovery": True}}))
     with construct_identity_manager(loaded) as manager:
         reader = manager._log_registry.new_reader("c2sp-tlog:public:https://log.example#x")
