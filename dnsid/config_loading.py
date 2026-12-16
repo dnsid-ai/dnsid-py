@@ -222,7 +222,16 @@ def load_file(path: Path | str) -> LoadedConfig:
     contents are otherwise validated by the IdentityManager constructor.
     """
     source = str(path)
-    root = _json_object(Path(path).read_bytes(), source)
+    return load_document(_json_object(Path(path).read_bytes(), source), source)
+
+
+def load_document(document: object, source: str = "deployment") -> LoadedConfig:
+    """Validate a decoded JSON object using the same rules as ``load_file``.
+
+    The source label is only used in diagnostics. Check for duplicate members
+    when decoding the JSON, before building the dictionary.
+    """
+    root = _object(document, source)
     _reject_unknown(root, source, ("dnsid", "logTrust", "registry", "keySource", "foundry"))
     loaded = LoadedConfig()
 

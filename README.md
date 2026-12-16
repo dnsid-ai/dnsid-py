@@ -575,7 +575,7 @@ dnsid/
 ├── interfaces.py        # ABCs to implement: KeyProvider, Log, LogReader, DNSResolver, IdentityCache
 ├── registry.py          # LogRegistry — plug in ledger method implementations
 ├── registry_client.py   # RegistryClient — operator-side registry workflows
-├── config_loading.py    # load_environment / load_file / load_cli_directory → merge → construct
+├── config_loading.py    # load_environment / load_file / load_document / load_cli_directory → merge → construct
 ├── c2sp_tlog/           # C2SP tile-log LogReader binding (lr=c2sp-tlog:...)
 ├── web_bot_auth.py      # Legacy WebBotAuthProfile — JWT bot bearer authentication
 ├── wba_signer.py        # RFC 9421 WBA signing and directory serving
@@ -1211,6 +1211,10 @@ from dnsid import (
 idm = identity_manager_from_environment()          # under `dnsid local run`: keys, transport, log trust
 idm = construct_identity_manager(merge_loaded_config(load_file("dnsid.json"), load_environment()))
 ```
+
+For decoded JSON, call `dnsid.load_document(document, source="dnsid.json")`.
+The optional source label is for diagnostics only. Check for duplicate members
+during decoding, before building the dictionary.
 
 Only the Foundry workflow reads the `foundry` deployment member. Core identity
 construction ignores it. The workflow is source-checkout only and is excluded

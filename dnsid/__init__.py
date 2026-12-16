@@ -37,7 +37,7 @@ Key management:
     AwsKmsFacade               — abstract facade for testing without AWS
 
 Configuration loading (loaders parse; constructors default):
-    load_environment / load_file / load_cli_directory — one loader per source → LoadedConfig
+    load_environment / load_file / load_document / load_cli_directory → LoadedConfig
     LoadedConfig, LogTrust, KeySource — partial configuration shape shared by every source
     merge_loaded_config        — field-wise merge of partial configurations (later wins)
     construct_identity_manager — LoadedConfig + caller deps → IdentityManager
@@ -92,6 +92,7 @@ from .config_loading import (
     identity_manager_from_environment,
     identity_manager_from_file,
     load_cli_directory,
+    load_document,
     load_environment,
     load_file,
     merge_loaded_config,
@@ -364,6 +365,7 @@ __all__ = [
     "KeySource",
     "load_environment",
     "load_file",
+    "load_document",
     "load_cli_directory",
     "merge_loaded_config",
     "construct_identity_manager",
