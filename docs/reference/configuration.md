@@ -228,6 +228,21 @@ Unknown members, mistyped values, and duplicate members are rejected with
 ArgumentError; ``dnsid``
 contents are otherwise validated by the IdentityManager constructor.
 
+## `load_document`
+
+```python
+from dnsid import load_document
+```
+
+```python
+load_document(document: object, source: str = 'deployment') -> LoadedConfig
+```
+
+Validate a decoded JSON object using the same rules as ``load_file``.
+
+The source label is only used in diagnostics. Check for duplicate members
+when decoding the JSON, before building the dictionary.
+
 ## `load_cli_directory`
 
 ```python

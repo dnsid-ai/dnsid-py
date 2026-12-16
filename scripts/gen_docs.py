@@ -188,6 +188,7 @@ PAGES: list[dict] = [
             "KeySource",
             "load_environment",
             "load_file",
+            "load_document",
             "load_cli_directory",
             "merge_loaded_config",
             "construct_identity_manager",
