@@ -1,4 +1,4 @@
-"""Operational file warning at fresh startup (shared design 12; known-foundry#57).
+"""Operational file warning at fresh startup (shared design 12).
 
 Mode: fake-only for publication evidence, real local storage/signing and native
 subprocess warning delivery. The existing local_publication fixture bypasses

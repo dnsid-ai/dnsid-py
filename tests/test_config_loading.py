@@ -293,6 +293,18 @@ def test_policy_file_and_policy_url_both_set_fails_at_construction(tmp_path):
         construct_identity_manager(loaded)
 
 
+def test_omitted_trust_leaves_log_registry_unset(tmp_path):
+    env_loaded = load_environment({})
+    assert env_loaded.log_trust == LogTrust()
+    path = _write_file(tmp_path, {"registry": {"registryUrl": "https://registry.example"}})
+    assert load_file(path).log_trust == LogTrust()
+
+    with construct_identity_manager(env_loaded) as manager:
+        assert manager._log_registry is None
+        assert manager._owned_log_registry is None
+        assert env_loaded.log_trust == LogTrust()
+
+
 def test_caller_log_registry_wins_over_loaded_trust():
     loaded = LoadedConfig(log_trust=LogTrust(policy_url="not a url", policy_document=b"x"))
     registry = LogRegistry()

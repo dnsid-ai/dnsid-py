@@ -165,7 +165,7 @@ Environment loading accepts `DNSID_REGISTRY_API=v2` with `DNSID_REGISTRY_URL`.
 v2 supports registry-managed registration, listing, issuance, rotation, revoke,
 retire, and cancel. Pass the saved `registration.id` to each lifecycle call, including
 `cancel_agent(domain, id)`. A v2 cancel deletes the registration; a retried
-cancel that answers 404 with `error="not_found"` is done. Foundry and product-only operations raise
+cancel that answers 404 with `error="not_found"` is done. Unsupported operations raise
 `UnsupportedRegistry` before requests or key provisioning.
 
 Use the managed issuance/rotation coordinators to retain completed bytes and
@@ -1074,15 +1074,13 @@ without a key. Keyed HTTP 201 and 202 responses must echo the key exactly.
 HTTP 200 can identify an existing agent without an echo if the name and
 operational key match. Compare the returned ID and domain with any saved values.
 
-Read authenticated status after domain assignment. Foundry waits for `VERIFIED`
-before ISSUANCE, even if publication configuration is available earlier. At
+Read authenticated status after domain assignment. At
 `READY`, recover the accepted entry. On v2, countersign during `PROVISIONING`;
 DNS publication follows submission.
 
 Managed creation can return `issuance_entry` and a separate v1 submission key,
 `issuance_idempotency_key`. Validate the prepared bytes before signing. See
-[the issuance example](examples/registry-issuance/). Foundry uses its own
-durable preparation key.
+[the issuance example](examples/registry-issuance/).
 
 Live status requires owner/session/API-key authentication; only legacy status is
 public. Calling a hosted mutation without
@@ -1204,7 +1202,7 @@ combines them field-wise (later wins, lists replace; `log_trust` and operational
 from dnsid import (
     identity_manager_from_environment,  # DNSID_* variables
     identity_manager_from_dnsid,        # ~/.dnsid or a DNSid CLI identity directory
-    identity_manager_from_file,         # JSON deployment file {"dnsid", "logTrust", "registry", "keySource", "foundry"}
+    identity_manager_from_file,         # JSON deployment file {"dnsid", "logTrust", "registry", "keySource"}
     load_environment, load_file, load_cli_directory, merge_loaded_config, construct_identity_manager, LoadedConfig,
 )
 
@@ -1222,13 +1220,8 @@ opens an existing key or returns `None` if none was selected.
 `dnsid.log_registry_from_trust(trust, transport)` builds a verification registry.
 Close it when finished or use it as a context manager. Loaders do not call these functions.
 
-Only the Foundry workflow reads the `foundry` deployment member. Core identity
-construction ignores it. The workflow is source-checkout only and is excluded
-from published packages until server acceptance passes, so `foundry` has no
-effect in released versions until that gate clears. Foundry create rejects configuration
-with ordinary identity fields, including the `DNSID_DOMAIN` and
-`DNSID_GOVERNANCE_ID` environment variables. Its expected GI is
-`foundry.governanceId`, set through file/code configuration.
+**Breaking change after 0.42.0:** DNSid rejects unknown deployment sections,
+including `foundry`. See [migration instructions](COMPATIBILITY.md#foundry-migration).
 
 | Variable | Maps to |
 |---|---|

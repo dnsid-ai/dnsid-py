@@ -75,19 +75,6 @@ HTTPS token endpoint and use a resource verifier that authenticates the
 access token, checks the proof against `cnf.jkt` and rejects replay.
 Do not strip `cnf` or accept a bound token as Bearer.
 
-### Foundry
-
-Foundry is excluded from the published Python packages.
-For source checkouts, Foundry defaults to managed trust when neither a trust
-selection nor a log registry is supplied. Keep the original explicit trust
-or injected registry. Reopen with the same account, exact name, key source
-and store. Old `proof-pending` operations continue without a nonce exchange.
-If a saved profile or key binding fails to reopen, keep the previous checkout
-and original state. Do not edit the recovery document. Before using `rotate()`,
-stop other signers and ensure the provider can restore pending and retained
-keys after restart. After an interruption, reopen with `create()` using the original name and
-call `rotate()` again. Do not generate another pending key.
-
 ## Install and verify
 
 After release, update a staging build first:

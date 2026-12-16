@@ -98,19 +98,6 @@ class KeySource:
 
 
 @dataclass
-class FoundryConfig:
-    """Optional Known Foundry account expectations; not identity selectors or trust.
-
-    The Foundry workflow is excluded from published packages until server
-    acceptance passes. These expectations have no effect in released versions
-    until that gate clears.
-    """
-
-    organization_id: str | None = None
-    governance_id: str | None = None
-
-
-@dataclass
 class LoadedConfig:
     """Partial configuration from one source, or the merge of several.
 
@@ -121,7 +108,6 @@ class LoadedConfig:
     log_trust: LogTrust = field(default_factory=LogTrust)
     registry: RegistryConfig = field(default_factory=RegistryConfig)
     key_source: KeySource = field(default_factory=KeySource)
-    foundry: FoundryConfig = field(default_factory=FoundryConfig)
 
 
 # ---------------------------------------------------------------------------
@@ -232,7 +218,7 @@ def load_document(document: object, source: str = "deployment") -> LoadedConfig:
     when decoding the JSON, before building the dictionary.
     """
     root = _object(document, source)
-    _reject_unknown(root, source, ("dnsid", "logTrust", "registry", "keySource", "foundry"))
+    _reject_unknown(root, source, ("dnsid", "logTrust", "registry", "keySource"))
     loaded = LoadedConfig()
 
     if "dnsid" in root:
@@ -263,13 +249,6 @@ def load_document(document: object, source: str = "deployment") -> LoadedConfig:
         loaded.registry = RegistryConfig(
             registry_url=_typed(registry, "registryUrl", str, f"{source}: registry") or "",
             api=_typed(registry, "api", str, f"{source}: registry") or "",
-        )
-    if "foundry" in root:
-        raw = _object(root["foundry"], f"{source}: foundry")
-        _reject_unknown(raw, f"{source}: foundry", ("organizationId", "governanceId"))
-        loaded.foundry = FoundryConfig(
-            organization_id=_present_string(raw, "organizationId", source),
-            governance_id=_present_string(raw, "governanceId", source),
         )
     if "keySource" in root:
         raw = _object(root["keySource"], f"{source}: keySource")
@@ -466,7 +445,6 @@ def merge_loaded_config(base: LoadedConfig, overlay: LoadedConfig) -> LoadedConf
         dnsid=_merge_fields(base.dnsid, overlay.dnsid),
         log_trust=replace(overlay.log_trust if _has_trust(overlay.log_trust) else base.log_trust),
         registry=_merge_fields(base.registry, overlay.registry),
-        foundry=_merge_fields(base.foundry, overlay.foundry),
         key_source=replace(
             operational_source,
             entity_key_path=source.entity_key_path
@@ -857,11 +835,6 @@ def _reject_unknown(raw: Mapping[str, Any], source: str, allowed: tuple[str, ...
     for key in raw:
         if key not in allowed:
             raise ArgumentError(f"{source} has unknown member {key!r}")
-
-
-def _present_string(raw: Mapping[str, Any], key: str, source: str) -> str | None:
-    value = _typed(raw, key, str, source)
-    return value if value is not None and value.strip() else None
 
 
 def _typed(raw: Mapping[str, Any], key: str, kind: type[_T], source: str) -> _T | None:

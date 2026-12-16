@@ -110,17 +110,17 @@ Build the error for *path* from the status and the registry's error code.
 from dnsid import UnsupportedRegistry
 ```
 
-*Bases:* `FoundryError`
+*Bases:* `DNSidError`
 
 Non-transient failure carrying the selected api and operation_name.
 
 ### `UnsupportedRegistry` constructor
 
 ```python
-UnsupportedRegistry(message: str, *, api: str = '', operation_name: str = '', operation: dict[str, Any] | None = None, resumable: bool = False, cause: BaseException | None = None) -> None
+UnsupportedRegistry(message: str, *, api: str = '', operation_name: str = '', cause: BaseException | None = None) -> None
 ```
 
-Retain the unsupported operation and existing Foundry recovery facts.
+Keep the registry status and error code when a request failed.
 
 ## `LifecycleVerificationError`
 
