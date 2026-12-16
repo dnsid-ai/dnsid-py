@@ -1,4 +1,11 @@
 
+## [0.43.0] - 2026-12-16
+
+### Chores
+
+- refactor!: remove Known Foundry from the DNSid SDK ([#184](https://github.com/dnsid-ai/dnsid-py/pull/184))
+
+
 ## [0.42.0] - 2026-12-16
 
 ### Features
