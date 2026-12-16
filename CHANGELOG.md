@@ -1,4 +1,11 @@
 
+## [0.41.0] - 2026-12-16
+
+### Features
+
+- feat: expose load_document for decoded deployment configuration ([#179](https://github.com/dnsid-ai/dnsid-py/pull/179))
+
+
 ## [0.40.0] - 2026-12-15
 
 **[Upgrade guide](https://github.com/dnsid-ai/dnsid-py/blob/main/UPGRADING-0.40.0.md)** — Check pinned profiles, Live registration and OIDC verification before upgrading.
