@@ -1,4 +1,12 @@
 
+## [0.42.0] - 2026-12-16
+
+### Features
+
+- feat: expose key source, log trust, registry and domain helpers ([#181](https://github.com/dnsid-ai/dnsid-py/pull/181))
+- feat: expose entity key verification, log history and recovery APIs ([#183](https://github.com/dnsid-ai/dnsid-py/pull/183))
+
+
 ## [0.41.0] - 2026-12-16
 
 ### Features
