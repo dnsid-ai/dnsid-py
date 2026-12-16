@@ -1216,6 +1216,12 @@ For decoded JSON, call `dnsid.load_document(document, source="dnsid.json")`.
 The optional source label is for diagnostics only. Check for duplicate members
 during decoding, before building the dictionary.
 
+For explicit construction, `dnsid.validate_key_source(source)` checks provider
+selection and availability without opening a key. `dnsid.operational_key_provider(source, domain)`
+opens an existing key or returns `None` if none was selected.
+`dnsid.log_registry_from_trust(trust, transport)` builds a verification registry.
+Close it when finished or use it as a context manager. Loaders do not call these functions.
+
 Only the Foundry workflow reads the `foundry` deployment member. Core identity
 construction ignores it. The workflow is source-checkout only and is excluded
 from published packages until server acceptance passes, so `foundry` has no

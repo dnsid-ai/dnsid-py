@@ -118,10 +118,10 @@ def validate_operation(document: dict[str, Any], key: OperationKey | None = None
         actual = (document["registryUrl"], document["organizationId"], document["name"])
         if key is not None and actual != key:
             raise ValueError("operation key mismatch")
-        from ..registry_client import _live_public_jwk_dict
+        from ..registry_client import live_public_jwk_dict
 
         initial = JWK.from_dict(document["initialPublicKey"])
-        _live_public_jwk_dict(initial)
+        live_public_jwk_dict(initial)
         if "currentPublicKey" in document:
             # A verified later rotation can use another supported algorithm.
             from ..models import JWKS
@@ -133,7 +133,7 @@ def validate_operation(document: dict[str, Any], key: OperationKey | None = None
         if not isinstance(document["keySource"], dict) or not isinstance(creation, dict):
             raise ValueError("invalid provider reference or frozen input")
         creation_key = JWK.from_dict(creation["public_key"])
-        _live_public_jwk_dict(creation_key)
+        live_public_jwk_dict(creation_key)
         if initial.thumbprint() != creation_key.thumbprint() and (
             "currentPublicKey" not in document
             or document.get("issuance", {}).get("submission", {}).get("state") != "accepted"
