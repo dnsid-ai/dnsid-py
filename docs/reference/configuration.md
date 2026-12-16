@@ -185,6 +185,50 @@ wins over ``key_store_path``; ``entity_key_path`` is independent.
 - `key_ref` (`str | None`): Stable existing operational key reference.
 - `settings` (`dict[str, Any] | None`): Non-secret provider settings; authentication uses ambient credentials.
 
+## `validate_key_source`
+
+```python
+from dnsid import validate_key_source
+```
+
+```python
+validate_key_source(source: KeySource) -> None
+```
+
+Check operational key selection and availability of the selected provider.
+
+Imports the selected cloud adapter when needed. Does not open or generate a key.
+
+## `operational_key_provider`
+
+```python
+from dnsid import operational_key_provider
+```
+
+```python
+operational_key_provider(source: KeySource, domain: str, *, aws_state: AwsKmsKeyState | None = None) -> KeyProvider | None
+```
+
+Open an existing operational key without generating one.
+
+Use domain to select a CLI identity, or an empty string for a single identity
+directory. Pass aws_state to restore saved AWS KMS key references. Returns
+None if no operational key source was selected.
+
+## `log_registry_from_trust`
+
+```python
+from dnsid import log_registry_from_trust
+```
+
+```python
+log_registry_from_trust(trust: LogTrust, transport: TransportConfig) -> LogRegistry
+```
+
+Build a verification registry from explicit log trust and transport settings.
+
+The caller must close the registry when finished, or use it as a context manager.
+
 ## `load_environment`
 
 ```python

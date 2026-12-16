@@ -53,7 +53,7 @@ def test_release_artifacts_and_installed_gcp_extra_consumer(tmp_path):
 import importlib.util
 import sys
 from dnsid import ArgumentError, GoogleKmsKeyProvider
-from dnsid.config_loading import FoundryConfig, KeySource, _validate_key_source
+from dnsid.config_loading import FoundryConfig, KeySource, validate_key_source
 
 assert FoundryConfig.__module__ == "dnsid.config_loading"
 assert importlib.util.find_spec("dnsid.foundry") is None
@@ -61,7 +61,7 @@ assert "google.cloud.kms_v1" not in sys.modules
 assert "google_crc32c" not in sys.modules
 assert importlib.util.find_spec("google_crc32c") is None
 try:
-    _validate_key_source(KeySource(provider="google-kms", key_ref="existing"))
+    validate_key_source(KeySource(provider="google-kms", key_ref="existing"))
 except ArgumentError as error:
     assert "install dnsid[gcp]" in str(error)
 else:

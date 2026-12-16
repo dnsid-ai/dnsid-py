@@ -103,7 +103,7 @@ def test_invalid_provider_fails_before_policy_or_discovery(monkeypatch, source):
         log_trust=LogTrust(policy_url="https://policy.example/policy"),
     )
     with (
-        patch("dnsid.config_loading._log_registry_from_trust") as policy,
+        patch("dnsid.config_loading.log_registry_from_trust") as policy,
         patch.object(IdentityManager, "_verify_publication_evidence") as discovery,
         pytest.raises(ArgumentError),
     ):

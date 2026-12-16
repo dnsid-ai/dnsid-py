@@ -50,8 +50,8 @@ def test_example_checks_publication_before_signing(tmp_path, monkeypatch, deploy
     if publication == "unverified":
         verification.side_effect = ArgumentError("publication verification failed")
     monkeypatch.setattr(IdentityManager, "_verify_publication_evidence", verification)
-    monkeypatch.setattr("dnsid.config_loading._operational_key_provider", Mock(return_value=provider))
-    monkeypatch.setattr("dnsid.config_loading._log_registry_from_trust", Mock(return_value=None))
+    monkeypatch.setattr("dnsid.config_loading.operational_key_provider", Mock(return_value=provider))
+    monkeypatch.setattr("dnsid.config_loading.log_registry_from_trust", Mock(return_value=None))
     original_close = IdentityManager.close
     closed = []
 

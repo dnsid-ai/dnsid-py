@@ -510,7 +510,7 @@ class RegistryClient(AbstractRegistryClient):
             publication_config = _publication_config_from_response(data)
             if publication_config is None:
                 raise ValidationError("registry register response is missing publication_config")
-            _validate_publication_config(publication_config, domain)
+            validate_publication_config(publication_config, domain)
             if body.get("governance_domain") and (
                 publication_config.governance_id != body["governance_domain"]
             ):
@@ -585,7 +585,7 @@ class RegistryClient(AbstractRegistryClient):
             raise ArgumentError('live registration environment must be "production" or omitted')
         if idempotency_key is not None:
             _validate_tlog_idempotency_key(idempotency_key)
-        public_key = _live_public_jwk_dict(input.public_key_jwk)
+        public_key = live_public_jwk_dict(input.public_key_jwk)
         body: dict[str, Any] = {
             "public_key": public_key,
             "environment": "production",
@@ -1809,7 +1809,13 @@ def _public_jwk_dict(key: JWK) -> dict[str, Any]:
     return key.to_dict()
 
 
-def _live_public_jwk_dict(key: JWK) -> dict[str, Any]:
+def live_public_jwk_dict(key: JWK) -> dict[str, Any]:
+    """Return the public JWK fields for Live registration without sending a request.
+
+    Raises:
+        ArgumentError: For private key material, an invalid Ed25519 signing JWK,
+            or a kid that does not match its RFC 7638 thumbprint.
+    """
     from cryptography.hazmat.primitives.asymmetric import ed25519
 
     from ._crypto import compute_thumbprint
@@ -2040,7 +2046,7 @@ def _registration_from_response(
     dns_published = raw_dns_published if isinstance(raw_dns_published, bool) else None
     publication_config = _publication_config_from_response(data)
     if publication_config is not None:
-        _validate_publication_config(publication_config, domain_value)
+        validate_publication_config(publication_config, domain_value)
     raw_id = data.get("id")
     return AgentRegistration(
         domain=domain_value,
@@ -2061,7 +2067,12 @@ def _registration_from_response(
     )
 
 
-def _validate_publication_config(config: PublicationConfig, domain: str) -> None:
+def validate_publication_config(config: PublicationConfig, domain: str) -> None:
+    """Check registry publication settings against the identity record rules for domain.
+
+    Raises:
+        ValidationError: If the profile, record fields or domain binding is invalid.
+    """
     from ._utils import is_valid_tag_value
     from .exceptions import ValidationError
     from .models import DnsIdTxtRecord, publish_allowed_version

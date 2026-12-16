@@ -528,7 +528,7 @@ def construct_identity_manager(
         from .local_key_provider import LocalKeyProvider
 
         if key_provider is None:
-            key_provider = _operational_key_provider(source, identity.domain)
+            key_provider = operational_key_provider(source, identity.domain)
             configured_operational = key_provider is not None
         if deps.entity_key_provider is None and source.entity_key_path:
             deps.entity_key_provider = LocalKeyProvider.from_private_jwk(source.entity_key_path)
@@ -538,7 +538,7 @@ def construct_identity_manager(
         if not isinstance(loaded.log_trust, LogTrust):
             raise ArgumentError("loaded.log_trust must be a LogTrust")
         if _has_trust(loaded.log_trust):
-            owned_registry = _log_registry_from_trust(loaded.log_trust, loaded.dnsid.transport)
+            owned_registry = log_registry_from_trust(loaded.log_trust, loaded.dnsid.transport)
             deps.log_registry = owned_registry
     try:
         manager = IdentityManager(loaded.dnsid, key_provider, deps)
@@ -582,7 +582,11 @@ def construct_identity_manager(
     return manager
 
 
-def _log_registry_from_trust(trust: LogTrust, transport: TransportConfig) -> LogRegistry:
+def log_registry_from_trust(trust: LogTrust, transport: TransportConfig) -> LogRegistry:
+    """Build a verification registry from explicit log trust and transport settings.
+
+    The caller must close the registry when finished, or use it as a context manager.
+    """
     from .c2sp_tlog import (
         C2spTlogVerificationOptions,
         create_c2sp_tlog_verification_registry,
@@ -637,7 +641,15 @@ _CLOUD_PACKAGES = {
 }
 
 
-def _validate_key_source(source: KeySource) -> Any:
+def validate_key_source(source: KeySource) -> None:
+    """Check operational key selection and availability of the selected provider.
+
+    Imports the selected cloud adapter when needed. Does not open or generate a key.
+    """
+    _resolve_key_factory(source)
+
+
+def _resolve_key_factory(source: KeySource) -> Any:
     """Resolve only the selected factory, before discovery or key generation."""
     import importlib
 
@@ -687,13 +699,18 @@ def _validate_key_source(source: KeySource) -> Any:
     return factory
 
 
-def _operational_key_provider(
+def operational_key_provider(
     source: KeySource, domain: str, *, aws_state: AwsKmsKeyState | None = None,
 ) -> KeyProvider | None:
-    """Open an existing file/cloud key; construction never generates a key."""
+    """Open an existing operational key without generating one.
+
+    Use domain to select a CLI identity, or an empty string for a single identity
+    directory. Pass aws_state to restore saved AWS KMS key references. Returns
+    None if no operational key source was selected.
+    """
     from .local_key_provider import LocalKeyProvider
 
-    factory = _validate_key_source(source)
+    factory = _resolve_key_factory(source)
     if source.provider == "aws-kms":
         from .aws_kms_key_provider import AwsKmsConfig, AwsKmsKeyProvider, BotoKmsFacade
 

@@ -153,12 +153,12 @@ def test_one_argument_facade_loads_environment_and_separate_credential(tmp_path,
     with (
         patch("dnsid.foundry._workflow.load_environment", return_value=loaded),
         patch(
-            "dnsid.foundry._workflow._operational_key_provider",
+            "dnsid.foundry._workflow.operational_key_provider",
             return_value=key,
         ),
         patch("dnsid.foundry._workflow.RegistryClient", return_value=server) as registry,
         patch(
-            "dnsid.foundry._workflow._log_registry_from_trust",
+            "dnsid.foundry._workflow.log_registry_from_trust",
             return_value=server.logs,
         ),
         patch("dnsid.foundry.store.Path.home", return_value=tmp_path),
@@ -229,14 +229,14 @@ def test_missing_configured_key_fails_before_registry_calls(tmp_path, source):
 
 
 def test_managed_log_fetcher_uses_effective_transport_and_is_owned():
-    from dnsid.config_loading import _log_registry_from_trust
+    from dnsid.config_loading import log_registry_from_trust
     from dnsid.registry import LogRegistry
 
     transport = TransportConfig(dns_server="1.1.1.1:53")
     with patch(
         "dnsid.c2sp_tlog.create_dnsid_managed_verification_registry", return_value=LogRegistry()
     ) as factory:
-        registry = _log_registry_from_trust(LogTrust(managed=True), transport)
+        registry = log_registry_from_trust(LogTrust(managed=True), transport)
     fetcher = factory.call_args.args[0].resource_fetcher
     assert fetcher._transport_config == transport
     assert fetcher in registry._owned_resources
@@ -337,7 +337,7 @@ def test_one_arg_env_and_deployment_file_omitting_log_trust_default_to_managed(t
     }
     with (
         patch.dict("os.environ", env, clear=True),
-        patch("dnsid.foundry._workflow._operational_key_provider", return_value=key),
+        patch("dnsid.foundry._workflow.operational_key_provider", return_value=key),
         patch("dnsid.foundry._workflow.RegistryClient", return_value=server),
         patch("dnsid.foundry.store.Path.home", return_value=tmp_path),
     ):
@@ -812,7 +812,7 @@ def test_foundry_closes_owned_fetcher_on_trust_and_close_failures(tmp_path):
     owned_log_registry = Mock()
     with (
         patch("dnsid.foundry._workflow.RegistryClient", return_value=failing_server),
-        patch("dnsid.foundry._workflow._log_registry_from_trust", return_value=owned_log_registry),
+        patch("dnsid.foundry._workflow.log_registry_from_trust", return_value=owned_log_registry),
     ):
         identity = create(
             "close-cleanup",

@@ -36,10 +36,10 @@ from ..config_loading import (
     LoadedConfig,
     LogTrust,
     _has_trust,
-    _log_registry_from_trust,
-    _operational_key_provider,
-    _validate_key_source,
     load_environment,
+    log_registry_from_trust,
+    operational_key_provider,
+    validate_key_source,
 )
 from ..enums import VerificationCode
 from ..exceptions import (
@@ -63,8 +63,8 @@ from ..models import (
 from ..registry import LogRegistry
 from ..registry_client import (
     RegistryClient,
-    _live_public_jwk_dict,
-    _validate_publication_config,
+    live_public_jwk_dict,
+    validate_publication_config,
 )
 from ._issuance import IssuanceRegistry, IssuanceStore
 from ._rotation import RotationResult
@@ -622,11 +622,11 @@ class _Foundry:
         if self.config.foundry.governance_id is not None:
             normalize_fqdn(self.config.foundry.governance_id)
         if self._provider is None and self.config.key_source.provider == "aws-kms":
-            _validate_key_source(self.config.key_source)
+            validate_key_source(self.config.key_source)
         elif self._provider is None:
             try:
                 self._provider = provider_call(
-                    _operational_key_provider, self.config.key_source, ""
+                    operational_key_provider, self.config.key_source, ""
                 )
             except FileNotFoundError as cause:
                 raise KeyMissing(
@@ -639,7 +639,7 @@ class _Foundry:
                 raise ArgumentError("config.log_trust must be a LogTrust")
             if not _has_trust(self.config.log_trust):
                 self.config.log_trust = LogTrust(managed=True)
-            self._owned_log_registry = _log_registry_from_trust(
+            self._owned_log_registry = log_registry_from_trust(
                 self.config.log_trust,
                 self.config.dnsid.transport,
             )
@@ -763,7 +763,7 @@ class _Foundry:
                     raise FoundryStateError("invalid saved AWS provider key references")
             state = AwsKmsKeyState(**copy.deepcopy(raw))
         self._provider = provider_call(
-            _operational_key_provider,
+            operational_key_provider,
             self.config.key_source,
             "",
             aws_state=state,
@@ -923,7 +923,7 @@ class _Foundry:
             raise UnsupportedContract("Foundry requires registry-managed publication configuration")
         if normalize_fqdn(publication.governance_id) != operation["governanceId"]:
             raise _BindingMismatch("publication governance binding mismatch")
-        _validate_publication_config(publication, operation["domain"])
+        validate_publication_config(publication, operation["domain"])
         snapshot = {
             _PUBLICATION[name]: value for name, value in asdict(publication).items() if value != ""
         }
@@ -1100,7 +1100,7 @@ class _Foundry:
 def _live_key(key: JWK) -> dict[str, Any]:
     if (key.kty, key.alg, key.to_dict().get("crv")) != ("OKP", "EdDSA", "Ed25519"):
         raise UnsupportedAlgorithm("Foundry named Live creation requires Ed25519/EdDSA")
-    return _live_public_jwk_dict(key)
+    return live_public_jwk_dict(key)
 
 
 def _registry_outcome(operation: dict[str, Any]) -> None:

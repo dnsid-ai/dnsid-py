@@ -65,6 +65,7 @@ Enumerations:
 """
 
 from ._response_middleware import ResponseSigningMiddleware
+from ._utils import normalize_fqdn
 from ._verification_budget import remaining_seconds, verification_budget
 from .agent_status import active_status_document
 from .aws_kms_key_provider import (
@@ -95,8 +96,11 @@ from .config_loading import (
     load_document,
     load_environment,
     load_file,
+    log_registry_from_trust,
     merge_loaded_config,
+    operational_key_provider,
     registry_client_from_environment,
+    validate_key_source,
 )
 from .conformance import SDK_CONFORMANCE, SDKConformance
 from .dpop import (
@@ -232,7 +236,7 @@ from .oidc import (
     VerifyOIDCTokenOptions,
 )
 from .registry import LogRegistry
-from .registry_client import RegistryClient
+from .registry_client import RegistryClient, live_public_jwk_dict, validate_publication_config
 from .retry import async_retry_transient, retry_transient
 from .wba_signer import (
     WBADirectoryResponse,
@@ -302,6 +306,8 @@ __all__ = [
     # Registry
     "LogRegistry",
     "RegistryClient",
+    "live_public_jwk_dict",
+    "validate_publication_config",
     "AgentRegistrationInput",
     "AgentRegistration",
     "ListAgentsOptions",
@@ -363,6 +369,9 @@ __all__ = [
     "FoundryConfig",
     "LogTrust",
     "KeySource",
+    "validate_key_source",
+    "operational_key_provider",
+    "log_registry_from_trust",
     "load_environment",
     "load_file",
     "load_document",
@@ -398,6 +407,7 @@ __all__ = [
     "SDK_CONFORMANCE",
     "verification_budget",
     "remaining_seconds",
+    "normalize_fqdn",
     "PROTOCOL_VERSION",
     "PublicationConfig",
     "DEFAULT_REGISTRY_URL",

@@ -657,6 +657,38 @@ RegistryClient.async async_submit_prepared_event(domain: str, entry_bytes: bytes
 
 Async variant of `submit_prepared_event` with the same validation and errors.
 
+## `live_public_jwk_dict`
+
+```python
+from dnsid import live_public_jwk_dict
+```
+
+```python
+live_public_jwk_dict(key: JWK) -> dict[str, Any]
+```
+
+Return the public JWK fields for Live registration without sending a request.
+
+**Raises:**
+
+- `ArgumentError`: For private key material, an invalid Ed25519 signing JWK, or a kid that does not match its RFC 7638 thumbprint.
+
+## `validate_publication_config`
+
+```python
+from dnsid import validate_publication_config
+```
+
+```python
+validate_publication_config(config: PublicationConfig, domain: str) -> None
+```
+
+Check registry publication settings against the identity record rules for domain.
+
+**Raises:**
+
+- `ValidationError`: If the profile, record fields or domain binding is invalid.
+
 ## `AgentRegistrationInput`
 
 ```python
