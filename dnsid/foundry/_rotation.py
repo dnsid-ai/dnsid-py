@@ -8,8 +8,8 @@ import uuid
 from dataclasses import dataclass, fields
 from typing import TYPE_CHECKING, Any
 
+from .. import remaining_seconds, verification_budget
 from .._utils import b64url_decode_strict, b64url_encode
-from .._verification_budget import remaining_seconds, verification_budget
 from ..c2sp_tlog.errors import C2spTlogParseError, C2spTlogVerificationError
 from ..exceptions import (
     ArgumentError,

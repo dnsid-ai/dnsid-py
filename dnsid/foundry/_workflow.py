@@ -14,13 +14,14 @@ from contextlib import contextmanager
 from dataclasses import asdict, fields, replace
 from typing import Any
 
-from .._utils import b64url_encode, normalize_fqdn
-from .._verification_budget import (
+from .. import (
     BudgetExhausted,
-    detached_budget,
+    normalize_fqdn,
+    recovery_write_budget,
     remaining_seconds,
     verification_budget,
 )
+from .._utils import b64url_encode
 from ..c2sp_tlog import C2spTlogReader
 from ..c2sp_tlog.errors import C2spTlogError
 from ..c2sp_tlog.managed_issuance import (
@@ -49,7 +50,7 @@ from ..exceptions import (
     VerificationError,
 )
 from ..interfaces import KeyProvider
-from ..manager import IdentityManager, IdentityManagerDependencies, _ek_pinning_host
+from ..manager import IdentityManager, IdentityManagerDependencies
 from ..models import (
     JWK,
     AgentRegistration,
@@ -874,7 +875,7 @@ class _Foundry:
                 ):
                     operation["signingPaused"] = True
                     try:
-                        with detached_budget(5.0):
+                        with recovery_write_budget():
                             self.save(key, operation)
                     except Exception as save_error:
                         cause.add_note(f"could not persist signing pause: {save_error!r}")
@@ -973,10 +974,9 @@ class _Foundry:
 
     def entity_key(self, operation: dict[str, Any], verifier: IdentityManager) -> JWK:
         publication = operation["publicationConfig"]
-        host = _ek_pinning_host(operation["governanceId"], publication["ekUrl"])
-        keys, _ = verifier._fetch_key_set(publication["ekUrl"], host, True, revalidate=True)
-        keys.validate_record_signing(publication["publishProfile"])
-        entity = keys.keys[0]
+        entity = verifier.fetch_entity_key(
+            operation["governanceId"], publication["ekUrl"], publication["publishProfile"],
+        )
         if (
             "entityPublicKey" in operation
             and JWK.from_dict(
@@ -1002,12 +1002,12 @@ class _Foundry:
         reader = self.deps.log_registry.new_reader(reference)
         if not isinstance(reader, C2spTlogReader):
             raise UnsupportedContract("Foundry managed issuance requires a c2sp-tlog reader")
-        history = reader._load_complete_history(operation["domain"], entity, require_fresh=True)
-        if history.current_stream_events:
+        entries = reader.verified_stream_entries(operation["domain"], entity)
+        if entries:
             from ..models import DomainLog
 
             snapshot = DomainLog(
-                operation["domain"], [item.event for item in history.current_stream_events]
+                operation["domain"], [item.event for item in entries]
             ).snapshot_at(datetime.datetime.now(datetime.UTC))
             if snapshot.historical_state in {"REVOKED", "RETIRED"}:
                 operation["registryStatus"] = snapshot.historical_state
@@ -1015,7 +1015,7 @@ class _Foundry:
                     "accepted lifecycle history is terminal", operation=operation
                 )
         creation_key = JWK.from_dict(operation["creationInput"]["public_key"])
-        for event in history.current_stream_events:
+        for event in entries:
             # History verification already checked inclusion, signatures, and chain continuity.
             from ..c2sp_tlog import C2spVerificationContext, entry_bytes, parse_prepared_issuance
 

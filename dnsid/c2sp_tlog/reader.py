@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import datetime
 import time
 from collections.abc import Awaitable, Callable, Generator
@@ -794,6 +795,21 @@ class C2spTlogReader(LogReader):
                 "C2SP read_event requires complete lifecycle evidence for event authorization"
             )
         return entry, event, entity_key
+
+    @_verification_boundary
+    def verified_stream_entries(
+        self, domain: str, entity_key: JWK,
+    ) -> list[VerifiedLifecycleEvent]:
+        """Return verified current-stream entries in log order, including bytes and indexes.
+
+        Verifies complete history under the supplied entity key, including any
+        predecessors, but returns only this stream's entries. Requires a configured
+        checkpoint freshness bound. A fresh cache entry may be reused. Terminal
+        events are included; this is not a non-revocation check.
+        """
+        history = self._load_complete_history(domain, entity_key, require_fresh=True)
+        self._assert_fresh(history.checkpoint_witness_time)
+        return copy.deepcopy(history.current_stream_events)
 
     @_verification_boundary
     def rebuild_history(self, domain: str) -> list[AnyLogEvent]:

@@ -167,11 +167,12 @@ def _manager(provider: RotationProvider) -> IdentityManager:
 
     manager._persist_rotation = Mock(wraps=manager._persist_rotation)
     reader = Mock(spec=C2spTlogReader)
-    reader._load_complete_history.side_effect = lambda _: SimpleNamespace(current_stream_events=[
+    reader.verified_stream_entries.side_effect = lambda domain, entity_key: [
         SimpleNamespace(index=1, data=manager._persist_rotation.call_args.args[1].entry_bytes),
-    ])
+    ]
     manager._verify_publication_evidence = Mock(return_value=SimpleNamespace(
         log_reader=reader,
+        signing_key=jwk_from_dict(_ed25519_jwk("ek")[0]),
         record=SimpleNamespace(
             gi=config.identity.governance_id, lr=_LR,
             v=config.identity.publish_profile, ku=config.identity.ku_url,

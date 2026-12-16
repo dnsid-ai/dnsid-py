@@ -197,6 +197,17 @@ FQDN.
 
 - `JWKS` — A JWKS containing exactly the current operational key.
 
+### `fetch_entity_key`
+
+```python
+IdentityManager.fetch_entity_key(governance_id: str, ek_url: str, publish_profile: str) -> JWK
+```
+
+Revalidate the entity JWKS and return its current record-signing key.
+
+The HTTPS endpoint must be at or below the supplied governance domain.
+This does not authenticate an identity record or establish key continuity.
+
 ### `get_entity_key_set`
 
 ```python
@@ -636,6 +647,35 @@ the manager does not move loop-bound clients between loops.
 - `https_fetcher` (`HTTPSFetcher | None`): HTTPS fetcher used for JWKS and status endpoint requests. Omit to use the SDK's default transport. An implementation of AsyncHTTPSFetcher is awaited for async-led key-set and status reads.
 - `cache` (`IdentityCache | None`): Cache for verified identities. Defaults to an in-memory cache.
 - `entity_key_provider` (`KeyProvider | None`): Accountable-entity key provider, used only for _dnsid identity record signing and entity lifecycle events. Keep separate from the agent key_provider; for draft 01 the current entity and agent public keys MUST be distinct.
+
+## `BudgetExhausted`
+
+```python
+from dnsid import BudgetExhausted
+```
+
+*Bases:* `VerificationError`
+
+The invocation deadline passed or a sibling cancelled this work.
+
+Never a definitive verification result; concurrent branches use it to
+tell "cancelled because my sibling failed" apart from a real failure.
+
+## `recovery_write_budget`
+
+```python
+from dnsid import recovery_write_budget
+```
+
+```python
+recovery_write_budget() -> Iterator[None]
+```
+
+Allow five seconds to persist recovery state after cancellation or timeout.
+
+Only use this for required cleanup. The caller's deadline and cancellation
+are restored on exit. Writes must cooperate by checking remaining_seconds();
+this cannot interrupt blocking filesystem calls.
 
 ## `verification_budget`
 

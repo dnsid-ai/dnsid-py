@@ -20,8 +20,7 @@ from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import Any, Protocol
 
-from .._utils import normalize_fqdn
-from .._verification_budget import BudgetExhausted, remaining_seconds
+from .. import BudgetExhausted, normalize_fqdn, remaining_seconds
 from ..c2sp_tlog.canonical import canonical_bytes, parse_json_no_duplicate_members
 from ..models import JWK
 from .errors import FoundryBusy, FoundryStateError
@@ -187,7 +186,7 @@ def validate_operation(document: dict[str, Any], key: OperationKey | None = None
                 raise ValueError("phase requires accepted issuance")
 
         if "issuance" in document:
-            from ..c2sp_tlog.managed_issuance import _validate
+            from ..c2sp_tlog import validate_managed_issuance_state
             from ._issuance import decode_issuance
 
             state = decode_issuance(
@@ -200,7 +199,7 @@ def validate_operation(document: dict[str, Any], key: OperationKey | None = None
                 or state.operational_public_key.thumbprint() != initial.thumbprint()
             ):
                 raise ValueError("issuance conflicts with creation bindings")
-            _validate(
+            validate_managed_issuance_state(
                 state,
                 JWK.from_dict(document["entityPublicKey"]),
                 document["publicationConfig"]["logRef"],

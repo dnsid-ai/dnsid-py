@@ -494,6 +494,21 @@ class IdentityManager:
         provider = self._require_operational_key_provider("get_key_set")
         return JWKS(keys=[provider.signing_key()])
 
+    @verification_operation
+    def fetch_entity_key(self, governance_id: str, ek_url: str, publish_profile: str) -> JWK:
+        """Revalidate the entity JWKS and return its current record-signing key.
+
+        The HTTPS endpoint must be at or below the supplied governance domain.
+        This does not authenticate an identity record or establish key continuity.
+        """
+        from .models import _parse_record_https_uri_host
+
+        with self._verification_call():
+            _parse_record_https_uri_host(ek_url, field_name="ek")
+            host = _ek_pinning_host(governance_id, ek_url)
+            keys, _ = self._fetch_key_set(ek_url, host, domain_boundary=True, revalidate=True)
+            return keys.current_record_signing_key(publish_profile)
+
     def get_entity_key_set(self) -> JWKS:
         """Return the accountable-entity public key set for publication at the ek endpoint.
 
@@ -1303,10 +1318,10 @@ class IdentityManager:
             raise ValidationError("managed rotation requires a c2sp-tlog reader")
         if rotation.submission is None:
             raise ValidationError("accepted rotation requires a submission")
-        history = observed.log_reader._load_complete_history(rotation.domain)
+        entries = observed.log_reader.verified_stream_entries(rotation.domain, observed.signing_key)
         if not any(
             entry.index == rotation.submission.index and entry.data == rotation.entry_bytes
-            for entry in history.current_stream_events
+            for entry in entries
         ):
             raise ValidationError("accepted rotation does not match verified lifecycle entry")
         return observed.record.ku
