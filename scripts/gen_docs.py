@@ -158,6 +158,8 @@ PAGES: list[dict] = [
         "names": [
             "IdentityManager",
             "IdentityManagerDependencies",
+            "BudgetExhausted",
+            "recovery_write_budget",
             "verification_budget",
             "remaining_seconds",
             "normalize_fqdn",

@@ -283,7 +283,7 @@ def test_default_managed_log_trust_when_omitted(tmp_path):
         assert "unknown DNSid managed trust selector" in str(caught.value.__cause__)
         assert server.prepare_calls == 0
         assert not server.submitted
-        assert server.reader._load_complete_history.call_count == 0
+        assert server.reader.verified_stream_entries.call_count == 0
 
     # Reopening with omitted log_trust or explicit LogTrust(managed=True) matches saved binding.
     for reopen_trust in (LogTrust(), LogTrust(managed=True)):

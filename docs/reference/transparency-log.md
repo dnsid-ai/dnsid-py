@@ -488,6 +488,19 @@ lifecycle history of its domain.
 - `C2spTlogParseError`: If *ref* or the entry bytes are malformed.
 - `VerificationError`: With ``VerificationCode.LOG_ERROR`` if the proof, checkpoint policy, timestamp, or lifecycle authorization checks fail.
 
+### `verified_stream_entries`
+
+```python
+C2spTlogReader.verified_stream_entries(domain: str, entity_key: JWK) -> list[VerifiedLifecycleEvent]
+```
+
+Return verified current-stream entries in log order, including bytes and indexes.
+
+Verifies complete history under the supplied entity key, including any
+predecessors, but returns only this stream's entries. Requires a configured
+checkpoint freshness bound. A fresh cache entry may be reused. Terminal
+events are included; this is not a non-revocation check.
+
 ### `rebuild_history`
 
 ```python
@@ -2043,6 +2056,21 @@ Return the C2SP tlog-tiles fetch path for hash tile *n* at *level*.
 
 A partial tile (one not yet full) is addressed by passing its *width*,
 which appends the ``.p/<width>`` suffix defined by the tlog-tiles spec.
+
+## `validate_managed_issuance_state`
+
+```python
+from dnsid.c2sp_tlog import validate_managed_issuance_state
+```
+
+```python
+validate_managed_issuance_state(state: ManagedIssuanceState, entity: JWK, reference: str) -> None
+```
+
+Check saved issuance against the expected entity key and log reference.
+
+Validates local bindings, prepared and completed bytes, and any submission
+receipt without contacting the registry. Does not prove log inclusion.
 
 ## `verified_cosignature_timestamp`
 

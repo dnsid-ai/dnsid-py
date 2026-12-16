@@ -66,7 +66,12 @@ Enumerations:
 
 from ._response_middleware import ResponseSigningMiddleware
 from ._utils import normalize_fqdn
-from ._verification_budget import remaining_seconds, verification_budget
+from ._verification_budget import (
+    BudgetExhausted,
+    recovery_write_budget,
+    remaining_seconds,
+    verification_budget,
+)
 from .agent_status import active_status_document
 from .aws_kms_key_provider import (
     AwsKmsConfig as AwsKmsConfig,
@@ -405,6 +410,8 @@ __all__ = [
     # Conformance
     "SDKConformance",
     "SDK_CONFORMANCE",
+    "BudgetExhausted",
+    "recovery_write_budget",
     "verification_budget",
     "remaining_seconds",
     "normalize_fqdn",

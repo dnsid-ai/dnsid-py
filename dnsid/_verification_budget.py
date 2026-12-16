@@ -102,9 +102,14 @@ def verification_budget(
 
 
 @contextmanager
-def detached_budget(timeout: float) -> Iterator[None]:
-    """Give a required write its own short budget after the caller's budget is spent."""
-    token = _budget.set((time.monotonic() + timeout, ()))
+def recovery_write_budget() -> Iterator[None]:
+    """Allow five seconds to persist recovery state after cancellation or timeout.
+
+    Only use this for required cleanup. The caller's deadline and cancellation
+    are restored on exit. Writes must cooperate by checking remaining_seconds();
+    this cannot interrupt blocking filesystem calls.
+    """
+    token = _budget.set((time.monotonic() + 5.0, ()))
     try:
         yield
     finally:

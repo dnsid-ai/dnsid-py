@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable
 from typing import Any, TypeVar
 
-from .._verification_budget import remaining_seconds
+from .. import remaining_seconds
 from ..interfaces import KeyProvider
 from ..models import JWK
 from .errors import SigningPaused

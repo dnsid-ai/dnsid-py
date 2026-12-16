@@ -77,6 +77,7 @@ from .managed_issuance import (
     begin_managed_issuance,
     complete_managed_issuance,
     resume_managed_issuance,
+    validate_managed_issuance_state,
 )
 from .managed_verification_registry import (
     DnsidManagedVerificationOptions,
@@ -210,6 +211,7 @@ __all__ = [
     "begin_managed_issuance",
     "complete_managed_issuance",
     "resume_managed_issuance",
+    "validate_managed_issuance_state",
     "AsyncC2spBoundedResourceFetcher",
     "AsyncC2spTlogSource",
     "C2spEventContext",

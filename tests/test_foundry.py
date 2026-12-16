@@ -152,7 +152,7 @@ class FoundryServer:
         self.lose_create = False
         self.competitor = False
         self.reader = Mock(spec=C2spTlogReader)
-        self.reader._load_complete_history.side_effect = self.load_history
+        self.reader.verified_stream_entries.side_effect = self.load_history
         self.reader.verify_non_revocation.return_value = SimpleNamespace(logged_state="ACTIVE")
         self.reader.verify_bilateral_binding.return_value = SimpleNamespace(
             initial_operational_thumbprint=provider.signing_key().thumbprint(),
@@ -174,7 +174,7 @@ class FoundryServer:
 
         if not self.history:
             raise C2spTlogVerificationError("lifecycle contains no ISSUANCE event")
-        return SimpleNamespace(current_stream_events=list(self.history))
+        return list(self.history)
 
     def get_organization_onboarding(self):
         if self.onboarding_error:
@@ -635,16 +635,16 @@ def test_wrong_public_binding_fails_closed(setup, binding):
 
 def test_no_history_read_before_initial_preparation_or_on_indeterminate_submission(setup):
     server, _, arguments = setup
-    server.reader._load_complete_history.side_effect = AssertionError("premature history scan")
+    server.reader.verified_stream_entries.side_effect = AssertionError("premature history scan")
     server.submit_error = TimeoutError("outcome unknown")
     with create("billing-agent", **arguments) as identity:
         with pytest.raises(FoundryDeadline):
             identity.active(timeout=1.0)
         assert server.submitted
-        server.reader._load_complete_history.assert_not_called()
+        server.reader.verified_stream_entries.assert_not_called()
         server.submit_error = None
         identity.active()
-        server.reader._load_complete_history.assert_not_called()
+        server.reader.verified_stream_entries.assert_not_called()
 
 
 @pytest.mark.parametrize("stage", ["preparation", "submission", "submission-exception"])
@@ -691,13 +691,11 @@ def test_rejection_before_log_visibility_resumes_on_next_active(setup, stage, em
                 server.submit_prepared_event = reject_submit
         original_load = server.load_history
         if empty_result:
-            server.reader._load_complete_history.side_effect = lambda *a, **kw: SimpleNamespace(
-                current_stream_events=[],
-            )
+            server.reader.verified_stream_entries.side_effect = lambda *a, **kw: []
         else:
             from dnsid.c2sp_tlog.errors import C2spTlogVerificationError
 
-            server.reader._load_complete_history.side_effect = C2spTlogVerificationError(
+            server.reader.verified_stream_entries.side_effect = C2spTlogVerificationError(
                 "lifecycle contains no ISSUANCE event",
             )
         with pytest.raises(FoundryError) as caught:
@@ -707,7 +705,7 @@ def test_rejection_before_log_visibility_resumes_on_next_active(setup, stage, em
         with pytest.raises(SigningPaused):
             identity.sign(b"pending")
         prepares, submissions = server.prepare_calls, len(server.submitted)
-        server.reader._load_complete_history.side_effect = original_load
+        server.reader.verified_stream_entries.side_effect = original_load
         assert identity.active() is identity
         assert server.prepare_calls == prepares and len(server.submitted) == submissions
         assert saved(store)["phase"] == "complete"
@@ -748,7 +746,7 @@ def test_control_plane_errors_do_not_reject_issuance_or_trigger_log_recovery(
             identity.active()
         assert caught.value.status_code == status and caught.value.error_code == code
         assert caught.value.resumable
-        server.reader._load_complete_history.assert_not_called()
+        server.reader.verified_stream_entries.assert_not_called()
         record = saved(store)["issuance"]
         assert not record["terminalFailure"] and "serverRejection" not in record
         assert record.get("submission", {}).get("state") != "rejected"
@@ -838,7 +836,7 @@ def test_rejection_never_ignores_invalid_or_unavailable_log_evidence(setup, kind
         if kind == "invalid"
         else (C2spTlogTransportError("unavailable log", transient=True))
     )
-    server.reader._load_complete_history.side_effect = error
+    server.reader.verified_stream_entries.side_effect = error
     with create("billing-agent", **arguments) as identity:
         for _ in range(2):
             with pytest.raises(FoundryError) as caught:
@@ -884,8 +882,8 @@ def test_ready_issuance_recovery_waits_for_log_visibility(setup, saved_issuance,
     if not saved_issuance:
         arguments["store"] = FileFoundryStore(store.directory.parent / "replica")
     original_load = server.load_history
-    server.reader._load_complete_history.side_effect = (
-        (lambda *a, **kw: SimpleNamespace(current_stream_events=[]))
+    server.reader.verified_stream_entries.side_effect = (
+        (lambda *a, **kw: [])
         if empty_result else C2spTlogVerificationError("lifecycle contains no ISSUANCE event")
     )
     with create("billing-agent", **arguments) as identity:
@@ -893,7 +891,7 @@ def test_ready_issuance_recovery_waits_for_log_visibility(setup, saved_issuance,
             identity.active()
         assert caught.value.resumable
         assert server.prepare_calls == len(server.submitted) == 1
-        server.reader._load_complete_history.side_effect = original_load
+        server.reader.verified_stream_entries.side_effect = original_load
         identity.active()
     assert server.prepare_calls == len(server.submitted) == 1
 
@@ -916,8 +914,8 @@ def test_invalid_entry_stays_resumable_with_registry_code(setup, stage, empty_re
         server.submit_prepared_event = Mock(
             side_effect=RegistryRequestError("/submit", 422, "TLOG_INVALID_ENTRY"),
         )
-    server.reader._load_complete_history.side_effect = (
-        (lambda *a, **kw: SimpleNamespace(current_stream_events=[]))
+    server.reader.verified_stream_entries.side_effect = (
+        (lambda *a, **kw: [])
         if empty_result else C2spTlogVerificationError("lifecycle contains no ISSUANCE event")
     )
     for _ in range(2):
@@ -1409,7 +1407,7 @@ def test_integrity_failure_after_submission_stops_without_retry(setup):
                 identity.active()
         assert saved(store)["issuance"]["terminalFailure"] is True
         assert len(server.submitted) == server.prepare_calls == 1
-        server.reader._load_complete_history.assert_not_called()
+        server.reader.verified_stream_entries.assert_not_called()
         with pytest.raises(SigningPaused):
             identity.sign(b"invalid")
 

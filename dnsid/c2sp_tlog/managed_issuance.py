@@ -165,7 +165,7 @@ def begin_managed_issuance(
         log_reference, entity_public_key, operational, idempotency_key,
         registry_url=target.registry_url, registry_api=target.api,
     )
-    _validate(state, entity_public_key, log_reference)
+    validate_managed_issuance_state(state, entity_public_key, log_reference)
     existing = store.create_managed_issuance(copy.deepcopy(state))
     if existing is not None:
         raise ManagedIssuanceInProgressError(existing)
@@ -194,7 +194,7 @@ def resume_managed_issuance(
     state = store.load_managed_issuance(domain)
     if state is None or state.domain != domain:
         raise ArgumentError("no durable managed issuance exists for this domain")
-    _validate(state, entity_public_key, log_reference)
+    validate_managed_issuance_state(state, entity_public_key, log_reference)
     from ..registry_client import _registry_target, _submission_search
 
     target = _registry_target(registry_client, (state.registry_url, state.registry_api))
@@ -233,7 +233,7 @@ def complete_managed_issuance(
     state = store.load_managed_issuance(normalize_fqdn(domain, agent_fqdn=True))
     if state is None or state.domain != normalize_fqdn(domain, agent_fqdn=True):
         raise ArgumentError("no durable managed issuance exists for this domain")
-    _validate(state, state.entity_public_key, state.log_reference)
+    validate_managed_issuance_state(state, state.entity_public_key, state.log_reference)
     if state.submission is None or not state.submission.accepted:
         raise ArgumentError("managed issuance cannot complete before acceptance")
     if state.complete and not state.activation_blocked:
@@ -266,7 +266,14 @@ def _context(state: ManagedIssuanceState) -> C2spVerificationContext:
     )
 
 
-def _validate(state: ManagedIssuanceState, entity: JWK, reference: str) -> None:
+def validate_managed_issuance_state(
+    state: ManagedIssuanceState, entity: JWK, reference: str,
+) -> None:
+    """Check saved issuance against the expected entity key and log reference.
+
+    Validates local bindings, prepared and completed bytes, and any submission
+    receipt without contacting the registry. Does not prove log inclusion.
+    """
     from ..exceptions import ValidationError
     from ..registry_client import _validate_tlog_idempotency_key
 
