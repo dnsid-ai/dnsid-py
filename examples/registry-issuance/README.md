@@ -94,7 +94,7 @@ ID is the lifecycle `stream_id`; a later registration can reuse the FQDN.
 Pass the saved ID to v2 cancel, revoke, and retire calls.
 
 V2 does not support client-controlled signature publication, unregister,
-Live/proof, onboarding, remote domain verification, Foundry, or an OIDC issuer.
+Live/proof, onboarding, remote domain verification, or an OIDC issuer.
 See [registry management APIs](../../COMPATIBILITY.md#registry-management-apis)
 for the full contract and recovery requirements.
 

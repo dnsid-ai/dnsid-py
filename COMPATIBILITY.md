@@ -15,7 +15,7 @@ Select `RegistryClient(url, api="v2")` or set `DNSID_REGISTRY_API=v2` and
 or fall back to v1. API selection does not change protocol verification or trust.
 
 v2 supports registry-managed registration, listing, issuance, operational-key rotation,
-and lifecycle calls. Foundry, client-signature publication, unregister, Live/proof,
+and lifecycle calls. Client-signature publication, unregister, Live/proof,
 onboarding, and verification requests raise the shared `UnsupportedRegistry`
 error before network I/O. The error carries `api` and `operation_name` and is
 non-transient. v2 has no OIDC issuer. v2 sends no `managed`; every v2
@@ -29,8 +29,6 @@ v1. Legacy v1 records may inherit a missing URL from the supplied v1 client;
 a saved URL must still match. This cannot prove which registry originally
 handled the write, so supply the original v1 client URL. v2 requires both target
 fields and never uses the legacy fallback.
-Foundry reads a missing `registryApi` as v1 and inherits missing legacy issuance bindings
-from its saved parent registry URL. Other Foundry API values are rejected.
 
 v2 creation requires an explicit domain and public key; omission raises
 `ArgumentError` before network I/O. It has no idempotency key or automatic retry.
@@ -117,8 +115,8 @@ Live v1 and v2 registry checks run in
 (`make registry-interop`), shared with the Go and TypeScript SDKs. They use real
 DNS and TLS against registry images.
 
-`tests/test_registry_legacy_upgrade.py` resumes issuance, rotation, and
-pending/completed Foundry records written by the pre-registry SDK
+`tests/test_registry_legacy_upgrade.py` resumes issuance and rotation
+records written by the pre-registry SDK
 (`34d54e0d6256a25e341437b3697656413889a039`). The records in
 `tests/vectors/legacy-registry-records.json` came from
 `tests/_registry_legacy_export.py`, run in an archive of that commit; their keys
@@ -139,6 +137,27 @@ This release also breaks these existing v1 integrations:
 HTTP failures from `prepare_key_rotation` now raise `RegistryRequestError`,
 which preserves the status and registry error code. It remains a subclass of
 `VerificationError`, so existing handlers for that base class still work.
+
+## Foundry migration
+
+After 0.42.0, DNSid removes the source-only `dnsid.foundry` workflow and
+the public configuration and error types that supported it. If you use
+Foundry, stay on 0.42.0 until a compatible [Known Python SDK](https://github.com/known-systems/known-py)
+is available. Source users must also keep their workflow checkout until then.
+
+- For DNSid alone, remove the top-level `foundry` member. Even an empty
+  section raises `ArgumentError` in `load_file`, `load_document` and
+  `identity_manager_from_file`.
+- To keep a mixed file unchanged, import `load_file`, `load_document`,
+  `merge_loaded_config`, `LoadedConfig` and `FoundryConfig` from `known`.
+  Only Known's `LoadedConfig` has a `foundry` field. Move workflow imports
+  to `known.foundry` and keep the existing recovery store.
+- Replace `except dnsid.exceptions.FoundryError` for unsupported operations
+  with `except dnsid.UnsupportedRegistry`. It now derives directly from
+  `dnsid.DNSidError`. Catch Known workflow failures separately.
+  Remove the `operation` and `resumable` arguments and read recovery state
+  from Known instead. The error still carries `api`, `operation_name` and
+  the original cause, HTTP status and registry error code when available.
 
 ## Python Version Support
 

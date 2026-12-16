@@ -186,7 +186,6 @@ PAGES: list[dict] = [
             "RegistryConfig",
             "PublicationConfig",
             "LoadedConfig",
-            "FoundryConfig",
             "LogTrust",
             "KeySource",
             "validate_key_source",
