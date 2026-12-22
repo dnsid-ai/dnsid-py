@@ -9,14 +9,12 @@ Use an unused FQDN for each new run. The registration remains on the server.
 ```python
 if args.api == "v1":
     request.managed = True
-    agent = registry.register_agent(request, idempotency_key=f"create-{key.kid}")
-else:
-    agent = registry.register_agent(request)
+agent = registry.register_agent(request)
 ```
 
 The example validates the decoded `issuance_entry` before countersigning.
-On v1 it uses the returned `issuance_idempotency_key` when present, separate
-from the creation key. If the entry is absent, it calls `prepare_issuance`.
+On v1 it uses the returned `issuance_idempotency_key` when present.
+If the entry is absent, it calls `prepare_issuance`.
 On v2 the entry is required at creation. Submit it during `PROVISIONING`;
 DNS publication follows submission.
 
@@ -70,7 +68,7 @@ issuance inclusion and both signatures verified: c2sp-tlog:...@...
 |---|---|---|
 | Client | `RegistryClient(url, api="v1")`; SDK default | Explicit `RegistryClient(url, api="v2")` |
 | Prefix | `/api/v1` | `/v2` |
-| Registration | This example sets `managed=True` and a creation key | Always registry-managed; no creation key |
+| Registration | This example sets `managed=True` without a creation key | Always registry-managed; no creation key |
 | Wire fields | `domain`, `public_key`, optional legacy selectors | `fqdn`, `public_key`, optional name and capabilities URL |
 | Preparation | Create response or keyed `GET /agent/{fqdn}/tlog/issuance/prepare` | Create response |
 | Submission | Keyed `POST /agent/{fqdn}/tlog/events` | Unkeyed `POST /agent/{fqdn}/events`; SDK reads status first |
