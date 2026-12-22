@@ -1,4 +1,11 @@
 
+## [0.43.1] - 2026-12-22
+
+### Documentation
+
+- docs: use one unkeyed registration call for v1 and v2 in the issuance example ([#186](https://github.com/dnsid-ai/dnsid-py/pull/186))
+
+
 ## [0.43.0] - 2026-12-16
 
 ### Chores
