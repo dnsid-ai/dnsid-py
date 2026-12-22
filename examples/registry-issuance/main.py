@@ -47,10 +47,7 @@ def run(args: argparse.Namespace) -> None:
 
         if args.api == "v1":
             request.managed = True
-            agent = registry.register_agent(request, idempotency_key=f"create-{key.kid}")
-        else:
-            # V2 is always registry-managed and accepts no creation idempotency key.
-            agent = registry.register_agent(request)
+        agent = registry.register_agent(request)
 
         issuance_key = agent.issuance_idempotency_key or f"issuance-{key.kid}"
         save_json(state / "registration.json", {
